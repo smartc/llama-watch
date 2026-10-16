@@ -257,6 +257,7 @@ function renderAll() {
     renderSwitches();
     renderSettings();
     renderSwitchDeviceSettings();
+    renderSafetyBroadcastSettings();
 }
 
 // Render monitor status
@@ -880,6 +881,37 @@ function saveSwitchDeviceSettings() {
     saveConfig().then(success => {
         if (success) {
             showNotification('Switch device settings saved. Changes take effect after reload.', 'success');
+        }
+    });
+}
+
+// ROR Safety Broadcast Settings
+function renderSafetyBroadcastSettings() {
+    const broadcast = config.safety_broadcast || {};
+    document.getElementById('safety-broadcast-enabled').checked = broadcast.enabled === true;
+    document.getElementById('safety-broadcast-name').value = broadcast.name || 'Llama-Watch';
+    document.getElementById('safety-broadcast-address').value = broadcast.broadcast_address || '255.255.255.255';
+    document.getElementById('safety-broadcast-port').value = broadcast.port || 23435;
+    document.getElementById('safety-broadcast-interval').value = broadcast.interval_seconds || 30;
+    document.getElementById('safety-broadcast-interface').value = broadcast.interface || '0.0.0.0';
+}
+
+function saveSafetyBroadcastSettings() {
+    const previous = config.safety_broadcast;
+    config.safety_broadcast = {
+        enabled: document.getElementById('safety-broadcast-enabled').checked,
+        name: document.getElementById('safety-broadcast-name').value.trim() || 'Llama-Watch',
+        broadcast_address: document.getElementById('safety-broadcast-address').value.trim() || '255.255.255.255',
+        port: parseInt(document.getElementById('safety-broadcast-port').value) || 23435,
+        interval_seconds: parseInt(document.getElementById('safety-broadcast-interval').value) || 30,
+        interface: document.getElementById('safety-broadcast-interface').value.trim() || '0.0.0.0'
+    };
+
+    saveConfig().then(success => {
+        if (success) {
+            showNotification('Safety broadcast settings saved', 'success');
+        } else {
+            config.safety_broadcast = previous;
         }
     });
 }

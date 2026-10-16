@@ -56,6 +56,17 @@ pub struct AppState {
 
 pub type SharedAppState = Arc<AppState>;
 
+/// Overall safety as reported by `IsSafe` while connected: all monitors safe
+/// (with their hold times and timeouts applied) and all weather thresholds safe.
+/// The UDP safety broadcast uses this too, so NINA and the roof always agree.
+pub async fn overall_is_safe(
+    monitor_state: &MonitorState,
+    weather_monitors: &RwLock<WeatherMonitorManager>,
+) -> bool {
+    let monitors_safe = monitor_state.is_safe();
+    monitors_safe && weather_monitors.read().await.are_all_safe().await
+}
+
 // GET /api/v1/safetymonitor/{device}/issafe
 pub async fn is_safe(
     Path(device): Path<u32>,
@@ -86,9 +97,7 @@ pub async fn is_safe(
     }
 
     let monitor_state = state.monitor_state.read().await;
-    let monitors_safe = monitor_state.is_safe();
-    let weather_safe = state.weather_monitors.read().await.are_all_safe().await;
-    let is_safe = monitors_safe && weather_safe;
+    let is_safe = overall_is_safe(&monitor_state, &state.weather_monitors).await;
 
     // If unsafe, get the detailed comments and include them in the Comments field
     if !is_safe {

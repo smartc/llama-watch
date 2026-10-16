@@ -99,8 +99,16 @@ The application is organized into distinct modules with clear separation of conc
 - `handlers.rs` - REST API endpoints for configuration management
 - Serves static files from `static/` directory
 
+**`src/safety_broadcast.rs`** - UDP `SafetySensor` broadcast for the ROR controller
+- `SafetyBroadcaster` checks the overall state every second and sends `{"serialNumber","deviceType":"SafetySensor","name","isSafe","ambTemp":null}`
+  to `safety_broadcast.broadcast_address:port` (default 23435) immediately on a change (plus 2 repeats, 1 s apart) and every `interval_seconds` (1-60, default 30; the controller treats 90 s of silence as unsafe)
+- `isSafe` comes from `alpaca::safety_monitor::overall_is_safe` (the same logic as `IsSafe`) but ignores the Alpaca Connected state. Only safety state is sent: `ambTemp` is always null
+- `serialNumber` is the MAC address as uppercase hex; it must stay the same across restarts, since the controller keys its enable/bypass settings on it
+- Settings are read from the shared config on every check, so UI changes apply without a restart; `interface` is the local IPv4 address to send from
+
 **`src/logging.rs`** - Debug logging to files
 - `DebugLogger` writes timestamped logs to `logs/` directory when enabled
+- The 30 s logging task in `main.rs` logs the same overall state as `IsSafe` (`overall_is_safe`), with each weather monitor as a `weather-<device>` row (`WeatherMonitorStatus::to_monitor_status`)
 
 ### State Management Architecture
 

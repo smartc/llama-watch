@@ -5,7 +5,7 @@ use tokio::sync::RwLock;
 use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 
-use crate::config::models::{AppConfig, ThresholdConfig, WeatherSafetyThresholds};
+use crate::config::models::{AppConfig, MonitorStatus, ThresholdConfig, WeatherSafetyThresholds};
 use super::observation::Readings;
 use super::observing_conditions::{WeatherDataAccessor, WeatherDeviceKind};
 
@@ -19,6 +19,42 @@ pub struct WeatherMonitorStatus {
     // Hold time management
     pub pending_is_safe: Option<bool>,
     pub pending_since: Option<DateTime<Utc>>,
+}
+
+impl WeatherMonitorStatus {
+    /// As a `MonitorStatus` row for the debug log. Weather monitors have one
+    /// committed state per device, so the row is per device; unsafe thresholds
+    /// are listed in `error` when there is no other error to show.
+    pub fn to_monitor_status(&self, device_number: u32) -> MonitorStatus {
+        let error = self.error.clone().or_else(|| {
+            let mut unsafe_properties: Vec<&str> = self.measurements.iter()
+                .filter(|(_, m)| !m.is_safe)
+                .map(|(name, _)| name.as_str())
+                .collect();
+            unsafe_properties.sort_unstable();
+            (!unsafe_properties.is_empty()).then(|| format!("unsafe: {}", unsafe_properties.join(", ")))
+        });
+        MonitorStatus {
+            id: format!("weather-{}", device_number),
+            name: if device_number == 0 {
+                "Weather device 0 (aggregate)".to_string()
+            } else {
+                format!("Weather device {}", device_number)
+            },
+            monitor_type: "WEATHER".to_string(),
+            is_safe: self.is_safe,
+            current_value: None,
+            threshold: 0.0,
+            last_update: self.last_update,
+            error,
+            raw_payload: None,
+            enabled: self.enabled,
+            hold_time_seconds: 0,
+            pending_is_safe: self.pending_is_safe,
+            pending_since: self.pending_since,
+            include_in_safety: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -320,6 +356,32 @@ mod tests {
     use crate::config::models::ComparisonOperator;
     use crate::weather::observation::{Reading, WeatherProperty};
     use chrono::Duration;
+
+    #[test]
+    fn monitor_status_lists_unsafe_thresholds() {
+        let measurement = |is_safe| MeasurementStatus { threshold: 0.0, is_safe, timeout_seconds: None };
+        let mut status = WeatherMonitorStatus {
+            is_safe: false,
+            last_update: None,
+            error: None,
+            enabled: true,
+            measurements: HashMap::from([
+                ("rain_rate".to_string(), measurement(false)),
+                ("humidity".to_string(), measurement(false)),
+                ("temperature".to_string(), measurement(true)),
+            ]),
+            pending_is_safe: None,
+            pending_since: None,
+        };
+        let row = status.to_monitor_status(0);
+        assert_eq!(row.id, "weather-0");
+        assert!(!row.is_safe);
+        assert_eq!(row.error.as_deref(), Some("unsafe: humidity, rain_rate"));
+
+        // A data problem takes precedence
+        status.error = Some("No data for temperature".to_string());
+        assert_eq!(status.to_monitor_status(0).error.as_deref(), Some("No data for temperature"));
+    }
 
     fn rain_threshold(timeout: Option<i64>) -> WeatherSafetyThresholds {
         WeatherSafetyThresholds {
