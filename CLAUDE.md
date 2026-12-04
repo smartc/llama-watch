@@ -183,6 +183,10 @@ This prevents brief UNSAFE blips when adding/removing monitors.
 
 **Key endpoints:**
 - `GET /api/v1/safetymonitor/0/issafe` - Returns overall safety (aggregates all monitors)
+  - When unsafe, `Comments.UnsafeMonitors` lists why: MQTT/Alpaca monitors (`MonitorState::get_safety_comments`), then
+    each failing weather threshold (`WeatherMonitorManager::safety_comments`), e.g. `Wind Gust` / `12.4 m/s, safe when < 10`.
+    Thresholds from a source carry its name (`Wind Speed (Tempest)`); a weather monitor still unsafe for another reason
+    (no data, or safe again but inside its hold time) gets one `Weather` entry
 - `PUT /api/v1/safetymonitor/0/connected` - Set device connected state
 - Standard ASCOM common properties (name, description, driverinfo, etc.)
 
