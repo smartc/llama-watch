@@ -161,6 +161,8 @@ The `MonitorState::is_safe()` method implements complex logic to handle initiali
    - ONE unsafe monitor → entire system UNSAFE
 
 **Hold time feature:** Monitors can specify `hold_time_seconds` to prevent state flapping. The pending state must persist for the hold time before the transition is committed.
+A monitor's first reading is committed immediately, safe or unsafe (MQTT, Alpaca and weather monitors; a switch once all its
+sources have reported), so a restart doesn't sit UNSAFE for the hold time; only later changes wait.
 
 **Timeout handling:** If a monitor doesn't receive data within `timeout_seconds`, it's marked UNSAFE with an error.
 
@@ -328,7 +330,8 @@ The aggregate device and individual weather sources can optionally enable safety
 
 When enabled, weather thresholds are evaluated by `WeatherMonitorManager` and contribute to overall safety status.
 A configured threshold with no data for its property, or data older than its timeout, is UNSAFE immediately
-(bypassing hold time). New monitors start UNSAFE; on config changes monitors keep their committed state.
+(bypassing hold time). New monitors start UNSAFE and commit their first complete reading immediately (`apply_evaluation`); on config changes
+monitors keep their committed state and hold time.
 
 ### Config Migration
 

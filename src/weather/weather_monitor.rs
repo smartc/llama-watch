@@ -19,6 +19,9 @@ pub struct WeatherMonitorStatus {
     pub measurements: HashMap<String, MeasurementStatus>,
     /// Why each failing threshold is unsafe, from the last check
     pub unsafe_reasons: Vec<UnsafeReason>,
+    /// A complete reading has been committed. Until then, the first one is committed
+    /// at once (no hold time), as MQTT and Alpaca monitors do with their first value.
+    pub has_reading: bool,
     // Hold time management
     pub pending_is_safe: Option<bool>,
     pub pending_since: Option<DateTime<Utc>>,
@@ -178,15 +181,17 @@ impl WeatherMonitor {
         name: String,
         thresholds: WeatherSafetyThresholds,
         weather_data: Arc<WeatherDataAccessor>,
-        initial_is_safe: bool,
+        previous_is_safe: Option<bool>,
     ) -> Self {
         let status = WeatherMonitorStatus {
-            is_safe: initial_is_safe,
+            is_safe: previous_is_safe.unwrap_or(false),
             last_update: None,
             error: None,
             enabled: true,
             measurements: HashMap::new(),
             unsafe_reasons: Vec::new(),
+            // A monitor rebuilt after a config change keeps its state and its hold time
+            has_reading: previous_is_safe.is_some(),
             pending_is_safe: None,
             pending_since: None,
         };
@@ -226,72 +231,89 @@ impl WeatherMonitor {
         let evaluation = evaluate(&self.thresholds, &readings, now);
 
         let mut status = self.status.write().await;
-        status.measurements = evaluation.measurements;
-        status.unsafe_reasons = evaluation.unsafe_reasons;
-        if evaluation.latest_update.is_some() {
-            status.last_update = evaluation.latest_update;
-        }
-
-        if let Some(problem) = evaluation.problem {
-            if status.is_safe {
-                warn!("Weather monitor {} UNSAFE: {}", self.name, problem);
-            }
-            status.is_safe = false;
-            status.error = Some(problem);
-            status.pending_is_safe = None;
-            status.pending_since = None;
-            return Ok(());
-        }
-        status.error = None;
-        let all_safe = evaluation.all_safe;
-
-        // Handle hold time state machine
-        if self.thresholds.hold_time_seconds == 0 {
-            // No hold time, immediate state change
-            status.is_safe = all_safe;
-            status.pending_is_safe = None;
-            status.pending_since = None;
-        } else {
-            // Check if state is changing
-            if all_safe != status.is_safe {
-                // State wants to change
-                if status.pending_is_safe == Some(all_safe) {
-                    // Already pending this state
-                    if let Some(pending_since) = status.pending_since {
-                        let elapsed = (now - pending_since).num_seconds() as u64;
-                        if elapsed >= self.thresholds.hold_time_seconds {
-                            // Hold time elapsed, commit the change
-                            info!("Weather monitor {} state changing to {} after {} second hold",
-                                self.name, if all_safe { "SAFE" } else { "UNSAFE" }, elapsed);
-                            status.is_safe = all_safe;
-                            status.pending_is_safe = None;
-                            status.pending_since = None;
-                        } else {
-                            debug!("Weather monitor {} pending {} ({}/{} seconds)",
-                                self.name, if all_safe { "SAFE" } else { "UNSAFE" },
-                                elapsed, self.thresholds.hold_time_seconds);
-                        }
-                    }
-                } else {
-                    // New pending state
-                    info!("Weather monitor {} wants to change to {}, starting hold timer",
-                        self.name, if all_safe { "SAFE" } else { "UNSAFE" });
-                    status.pending_is_safe = Some(all_safe);
-                    status.pending_since = Some(now);
-                }
-            } else {
-                // State matches current, clear pending
-                if status.pending_is_safe.is_some() {
-                    debug!("Weather monitor {} returned to current state, clearing pending",
-                        self.name);
-                    status.pending_is_safe = None;
-                    status.pending_since = None;
-                }
-            }
-        }
-
+        apply_evaluation(&mut status, evaluation, self.thresholds.hold_time_seconds, &self.name, now);
         Ok(())
     }
+}
+
+/// Commit an evaluation to a monitor's status: data problems are UNSAFE at once, the
+/// first complete reading is committed at once, and later changes wait for the hold time.
+fn apply_evaluation(
+    status: &mut WeatherMonitorStatus,
+    evaluation: Evaluation,
+    hold_time_seconds: u64,
+    name: &str,
+    now: DateTime<Utc>,
+) {
+    status.measurements = evaluation.measurements;
+    status.unsafe_reasons = evaluation.unsafe_reasons;
+    if evaluation.latest_update.is_some() {
+        status.last_update = evaluation.latest_update;
+    }
+
+    if let Some(problem) = evaluation.problem {
+        if status.is_safe {
+            warn!("Weather monitor {} UNSAFE: {}", name, problem);
+        }
+        status.is_safe = false;
+        status.error = Some(problem);
+        status.pending_is_safe = None;
+        status.pending_since = None;
+        return;
+    }
+    status.error = None;
+    let all_safe = evaluation.all_safe;
+    let first_reading = !status.has_reading;
+    status.has_reading = true;
+
+    // Handle hold time state machine
+    if hold_time_seconds == 0 || first_reading {
+        // No hold time, or the first complete reading: commit it now
+        if first_reading {
+            info!("Weather monitor {} first reading: {}", name, if all_safe { "SAFE" } else { "UNSAFE" });
+        }
+        status.is_safe = all_safe;
+        status.pending_is_safe = None;
+        status.pending_since = None;
+    } else {
+        // Check if state is changing
+        if all_safe != status.is_safe {
+            // State wants to change
+            if status.pending_is_safe == Some(all_safe) {
+                // Already pending this state
+                if let Some(pending_since) = status.pending_since {
+                    let elapsed = (now - pending_since).num_seconds() as u64;
+                    if elapsed >= hold_time_seconds {
+                        // Hold time elapsed, commit the change
+                        info!("Weather monitor {} state changing to {} after {} second hold",
+                            name, if all_safe { "SAFE" } else { "UNSAFE" }, elapsed);
+                        status.is_safe = all_safe;
+                        status.pending_is_safe = None;
+                        status.pending_since = None;
+                    } else {
+                        debug!("Weather monitor {} pending {} ({}/{} seconds)",
+                            name, if all_safe { "SAFE" } else { "UNSAFE" },
+                            elapsed, hold_time_seconds);
+                    }
+                }
+            } else {
+                // New pending state
+                info!("Weather monitor {} wants to change to {}, starting hold timer",
+                    name, if all_safe { "SAFE" } else { "UNSAFE" });
+                status.pending_is_safe = Some(all_safe);
+                status.pending_since = Some(now);
+            }
+        } else {
+            // State matches current, clear pending
+            if status.pending_is_safe.is_some() {
+                debug!("Weather monitor {} returned to current state, clearing pending",
+                    name);
+                status.pending_is_safe = None;
+                status.pending_since = None;
+            }
+        }
+    }
+
 }
 
 /// "12.4 m/s", "95.0%", "-4.6°C"
@@ -373,8 +395,8 @@ impl WeatherMonitorManager {
     }
 
     /// Replace all monitors with those the configuration asks for. A monitor
-    /// that existed before keeps its committed safe/unsafe state; new monitors
-    /// start UNSAFE until their data has been SAFE for the hold time.
+    /// that existed before keeps its committed safe/unsafe state and hold time; new
+    /// monitors start UNSAFE and commit their first complete reading immediately.
     pub async fn rebuild(&mut self, config: &AppConfig, weather_data: Arc<WeatherDataAccessor>) {
         let previous: HashMap<u32, bool> = self.get_all_statuses().await.into_iter()
             .map(|(n, status)| (n, status.is_safe))
@@ -383,9 +405,8 @@ impl WeatherMonitorManager {
 
         for (kind, name, thresholds) in monitored_devices(config) {
             let number = kind.device_number();
-            let initial_is_safe = previous.get(&number).copied().unwrap_or(false);
             let monitor = Arc::new(WeatherMonitor::new(
-                kind, name.clone(), thresholds, weather_data.clone(), initial_is_safe,
+                kind, name.clone(), thresholds, weather_data.clone(), previous.get(&number).copied(),
             ));
             self.tasks.insert(number, monitor.clone().start());
             self.monitors.insert(number, monitor);
@@ -488,6 +509,7 @@ mod tests {
                 ("temperature".to_string(), measurement(true)),
             ]),
             unsafe_reasons: Vec::new(),
+            has_reading: true,
             pending_is_safe: None,
             pending_since: None,
         };
@@ -568,6 +590,7 @@ mod tests {
             enabled: true,
             measurements: HashMap::new(),
             unsafe_reasons: reasons,
+            has_reading: true,
             pending_is_safe: None,
             pending_since: None,
         }
@@ -643,5 +666,68 @@ mod tests {
         holding.pending_since = Some(now - Duration::seconds(20));
         let held = monitor_comments(&holding, None, 60, now);
         assert_eq!(held[0].reason, "Safe again, waiting for the 60 s hold time (20 s so far)");
+    }
+
+    fn new_status(previous_is_safe: Option<bool>) -> WeatherMonitorStatus {
+        let mut status = status_with(vec![], None);
+        status.is_safe = previous_is_safe.unwrap_or(false);
+        status.has_reading = previous_is_safe.is_some();
+        status
+    }
+
+    #[test]
+    fn first_reading_skips_the_hold_time() {
+        let now = Utc::now();
+        let dry = || evaluate(&rain_threshold(None), &readings(WeatherProperty::RainRate, 0.0, 5, now), now);
+        let wet = || evaluate(&rain_threshold(None), &readings(WeatherProperty::RainRate, 1.0, 5, now), now);
+
+        // A new monitor's first SAFE reading is committed at once
+        let mut status = new_status(None);
+        apply_evaluation(&mut status, dry(), 60, "test", now);
+        assert!(status.is_safe && status.pending_is_safe.is_none());
+
+        // Later changes wait for the hold time
+        apply_evaluation(&mut status, wet(), 60, "test", now);
+        assert!(status.is_safe);
+        assert_eq!(status.pending_is_safe, Some(false));
+        apply_evaluation(&mut status, wet(), 60, "test", now + Duration::seconds(61));
+        assert!(!status.is_safe);
+    }
+
+    #[test]
+    fn first_unsafe_reading_is_committed_too() {
+        let now = Utc::now();
+        let mut status = new_status(None);
+        let wet = evaluate(&rain_threshold(None), &readings(WeatherProperty::RainRate, 1.0, 5, now), now);
+        apply_evaluation(&mut status, wet, 60, "test", now);
+        assert!(!status.is_safe && status.has_reading && status.pending_is_safe.is_none());
+
+        // Clearing up after that is a change, so it waits for the hold time
+        let dry = evaluate(&rain_threshold(None), &readings(WeatherProperty::RainRate, 0.0, 5, now), now);
+        apply_evaluation(&mut status, dry, 60, "test", now);
+        assert!(!status.is_safe);
+        assert_eq!(status.pending_is_safe, Some(true));
+    }
+
+    #[test]
+    fn missing_data_does_not_count_as_the_first_reading() {
+        let now = Utc::now();
+        let mut status = new_status(None);
+        apply_evaluation(&mut status, evaluate(&rain_threshold(None), &Readings::new(), now), 60, "test", now);
+        assert!(!status.is_safe && !status.has_reading);
+
+        let dry = evaluate(&rain_threshold(None), &readings(WeatherProperty::RainRate, 0.0, 5, now), now);
+        apply_evaluation(&mut status, dry, 60, "test", now);
+        assert!(status.is_safe);
+    }
+
+    #[test]
+    fn rebuilt_monitor_keeps_its_hold_time() {
+        let now = Utc::now();
+        let mut status = new_status(Some(false));
+        let dry = evaluate(&rain_threshold(None), &readings(WeatherProperty::RainRate, 0.0, 5, now), now);
+        apply_evaluation(&mut status, dry, 60, "test", now);
+        assert!(!status.is_safe);
+        assert_eq!(status.pending_is_safe, Some(true));
     }
 }
