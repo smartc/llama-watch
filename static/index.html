@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
 
-    <title>Llama Watch - Configuration</title>
+    <title>Llama Watch</title>
 
     <!-- FAVICONS -->
     <link rel="icon" type="image/png" sizes="16x16" href="img/logo_16.png">
@@ -15,1045 +15,1164 @@
     <link rel="stylesheet" href="css/styles.css">
 </head>
 <body>
-    <div class="header">
-        <h1>
-            <img class="logo" src="img/logo_48.png" alt="Llama Watch Logo">
-            Llama Watch
-        </h1>
-        <p>ASCOM Alpaca Safety Sensor with MQTT & Alpaca Endpoint Monitoring</p>
+<div class="page">
+    <h1><img class="logo" src="img/logo_48.png" alt="">Llama Watch</h1>
+    <p class="page-sub">Version: <span id="app-version">&ndash;</span><span id="app-location"></span></p>
+    <div class="nav" id="page-nav">
+        <button data-page="status" class="act" onclick="switchTab('status')">Status</button>
+        <button data-page="sources" onclick="switchTab('sources')">Data Sources</button>
+        <button data-page="settings" onclick="switchTab('settings')">Settings</button>
     </div>
 
-    <div class="container"> 
+    <!-- Live status bar: refreshed by refreshStatus() -->
+    <div class="card status-card" id="status-bar">
+        <div class="status-items">
+            <span><span class="k">Safety</span> <strong id="ss-safety">&ndash;</strong></span>
+            <span><span class="k">ASCOM</span> <strong id="ss-ascom">&ndash;</strong></span>
+            <span><span class="k">Monitors</span> <strong id="ss-monitors">&ndash;</strong></span>
+            <span><span class="k">Weather</span> <strong id="ss-weather">&ndash;</strong></span>
+            <span><span class="k">UDP Broadcast</span> <strong id="ss-broadcast">&ndash;</strong></span>
+        </div>
+        <div class="status-error" id="status-error" hidden></div>
+    </div>
 
-        
-        <div id="status-banner" class="status-banner">
-            Loading...
+    <!-- ===== Status page ===== -->
+    <div id="page-status" class="page-content active">
+    <div id="tab-status" class="tab-content active">
+        <div class="card">
+            <h2>ASCOM Safety Monitor</h2>
+            <table class="status-table">
+                <tr>
+                    <th>Overall</th>
+                    <td id="ascom-safety">&ndash;</td>
+                </tr>
+                <tr>
+                    <th>Client connection</th>
+                    <td>
+                        <span id="ascom-connection">&ndash;</span>
+                        <button id="connection-toggle-btn" class="tbtn small" style="margin-left: 10px" onclick="toggleConnection()">Connect</button>
+                    </td>
+                </tr>
+            </table>
+            <span class="info-text">While disconnected, IsSafe returns false to ASCOM clients. The UDP broadcast ignores the connection.</span>
         </div>
 
-            <div class="tab-container">
-                <button class="tab active" onclick="switchTab('status')">Status</button>
-                <button class="tab" onclick="switchTab('mqtt-servers')">MQTT Servers</button>
-                <button class="tab" onclick="switchTab('mqtt-monitors')">MQTT Monitors</button>
-                <button class="tab" onclick="switchTab('alpaca-monitors')">Alpaca Monitors</button>
-                <button class="tab" onclick="switchTab('monitor-groups')">Groups</button>
-                <button class="tab" onclick="switchTab('switches')">Switches</button>
-                <button class="tab" onclick="switchTab('weather-devices')">Weather Devices</button>
-                <button class="tab" onclick="switchTab('discovery')">Discovery</button>
-                <button class="tab" onclick="switchTab('settings')">Settings</button>
+        <div class="card">
+            <h2>Monitors</h2>
+            <p class="info-text card-intro">Each monitor here is evaluated on its own: any unsafe monitor makes the system unsafe. Monitors in a safety group are shown under Safety Groups.</p>
+            <div id="monitor-status-list" class="table-wrap"></div>
+        </div>
+
+        <div class="card" id="groups-status-section" hidden>
+            <h2>Safety Groups</h2>
+            <p class="info-text card-intro">A safety group combines its members with its own logic for overall safety. Members only count through their group.</p>
+            <div id="groups-status-list" class="table-wrap"></div>
+        </div>
+
+        <div class="card" id="switches-status-section" hidden>
+            <h2>ASCOM Switches</h2>
+            <p class="info-text card-intro">Read-only switches for ASCOM clients such as NINA. They don't affect overall safety.</p>
+            <div id="switches-status-list" class="table-wrap"></div>
+        </div>
+
+        <div class="card">
+            <h2>Weather</h2>
+            <div id="weather-status-list"></div>
+        </div>
+    </div>
+    </div>
+
+    <!-- ===== Data Sources page ===== -->
+    <div id="page-sources" class="page-content">
+    <div class="tabs">
+        <button data-tab="mqtt" onclick="switchTab('mqtt')">MQTT</button>
+        <button data-tab="alpaca" onclick="switchTab('alpaca')">Alpaca</button>
+        <button data-tab="weather-devices" onclick="switchTab('weather-devices')">Weather</button>
+    </div>
+
+    <!-- MQTT: monitors, then servers -->
+    <div id="tab-mqtt" class="tab-content">
+        <div class="card">
+            <div class="card-head">
+                <h2>MQTT Monitors</h2>
+                <button class="tbtn primary" onclick="showAddMqttMonitor()">Add MQTT Monitor</button>
             </div>
+            <div id="mqtt-monitors-list" class="table-wrap"></div>
+        </div>
 
-            <!-- Status Tab -->
-            <div id="tab-status" class="tab-content active">
-                <div class="section">
-                    <h2>ASCOM Device Status</h2>
-                    <div id="connection-status" class="connection-status">
-                        <span class="connection-indicator"></span>
-                        <span class="connection-text">Checking...</span>
-                        <button id="connection-toggle-btn" class="btn btn-primary connection-toggle" onclick="toggleConnection()">Connect</button>
-                    </div>
+        <div id="mqtt-monitor-form" class="card form-card" style="display: none;">
+            <h2>Add/Edit MQTT Monitor</h2>
+            <div class="form-row">
+                <div class="form-group">
+                    <label for="mqtt-monitor-id">Monitor ID *</label>
+                    <input type="text" id="mqtt-monitor-id" placeholder="e.g., solar-voltage">
                 </div>
-                <div class="section">
-                    <h2>Individual Monitor Status</h2>
-                    <p style="color: #666; font-size: 0.9em; margin-bottom: 15px;">
-                        Monitors shown here are evaluated individually - any unsafe = system unsafe.
-                    </p>
-                    <div id="monitor-status-list"></div>
-                </div>
-                <div class="section" id="groups-status-section" style="display: none;">
-                    <h2>Grouped Monitor Status</h2>
-                    <p style="color: #666; font-size: 0.9em; margin-bottom: 15px;">
-                        Groups combine multiple monitors with custom logic. Grouped monitors are only evaluated via their group's logic, not individually.
-                    </p>
-                    <div id="groups-status-list"></div>
-                </div>
-                <div class="section" id="switches-status-section" style="display: none;">
-                    <h2>Switch Status</h2>
-                    <p style="color: #666; font-size: 0.9em; margin-bottom: 15px;">
-                        Aggregated switches combine multiple monitors using configurable logic (ANY, ALL, or N-out-of-M).
-                    </p>
-                    <div id="switches-status-list"></div>
-                </div>
-                <div class="section">
-                    <h2>Weather Device Status</h2>
-                    <div id="weather-status-list"></div>
-                </div>
-            </div>
-
-            <!-- MQTT Servers Tab -->
-            <div id="tab-mqtt-servers" class="tab-content">
-                <div class="section">
-                    <h2>MQTT Servers</h2>
-                    <button class="btn btn-primary" onclick="showAddMqttServer()">Add MQTT Server</button>
-                    <div id="mqtt-servers-list" class="list-container"></div>
-                </div>
-
-                <div id="mqtt-server-form" class="section" style="display: none;">
-                    <h2>Add/Edit MQTT Server</h2>
-                    <div class="form-row">
-                        <div class="form-group">
-                            <label>Server ID *</label>
-                            <input type="text" id="mqtt-server-id" placeholder="e.g., mqtt-main">
-                        </div>
-                        <div class="form-group">
-                            <label>Host *</label>
-                            <input type="text" id="mqtt-server-host" placeholder="e.g., mqtt.example.com">
-                        </div>
-                    </div>
-                    <div class="form-row">
-                        <div class="form-group">
-                            <label>Port *</label>
-                            <input type="number" id="mqtt-server-port" value="1883">
-                        </div>
-                        <div class="form-group">
-                            <label>Username (optional)</label>
-                            <input type="text" id="mqtt-server-username">
-                        </div>
-                    </div>
-                    <div class="form-group">
-                        <label>Password (optional)</label>
-                        <input type="password" id="mqtt-server-password">
-                    </div>
-                    <button class="btn btn-success" onclick="saveMqttServer()">Save</button>
-                    <button class="btn btn-secondary" onclick="cancelMqttServer()">Cancel</button>
+                <div class="form-group">
+                    <label for="mqtt-monitor-name">Monitor Name *</label>
+                    <input type="text" id="mqtt-monitor-name" placeholder="e.g., Solar Panel Voltage">
                 </div>
             </div>
-
-            <!-- MQTT Monitors Tab -->
-            <div id="tab-mqtt-monitors" class="tab-content">
-                <div class="section">
-                    <h2>MQTT Monitors</h2>
-                    <button class="btn btn-primary" onclick="showAddMqttMonitor()">Add MQTT Monitor</button>
-                    <div id="mqtt-monitors-list" class="list-container"></div>
+            <div class="form-row">
+                <div class="form-group">
+                    <label for="mqtt-monitor-server">MQTT Server *</label>
+                    <select id="mqtt-monitor-server"></select>
                 </div>
-
-                <div id="mqtt-monitor-form" class="section" style="display: none;">
-                    <h2>Add/Edit MQTT Monitor</h2>
-                    <div class="form-row">
-                        <div class="form-group">
-                            <label>Monitor ID *</label>
-                            <input type="text" id="mqtt-monitor-id" placeholder="e.g., solar-voltage">
-                        </div>
-                        <div class="form-group">
-                            <label>Monitor Name *</label>
-                            <input type="text" id="mqtt-monitor-name" placeholder="e.g., Solar Panel Voltage">
-                        </div>
-                    </div>
-                    <div class="form-row">
-                        <div class="form-group">
-                            <label>MQTT Server *</label>
-                            <select id="mqtt-monitor-server"></select>
-                        </div>
-                        <div class="form-group">
-                            <label>Topic *</label>
-                            <input type="text" id="mqtt-monitor-topic" placeholder="e.g., observatory/power/solar1">
-                        </div>
-                    </div>
-                    <div class="form-row">
-                        <div class="form-group">
-                            <label>JSON Path</label>
-                            <input type="text" id="mqtt-monitor-json-path" placeholder="e.g., Volts.1 or Temperature">
-                            <div class="info-text">Key name from JSON object (leave blank for raw numeric values). Handles keys with dots automatically.</div>
-                        </div>
-                        <div class="form-group">
-                            <label>Threshold Value *</label>
-                            <input type="number" step="0.01" id="mqtt-monitor-threshold" placeholder="e.g., 12.00">
-                        </div>
-                    </div>
-                    <div class="form-row">
-                        <div class="form-group">
-                            <label>Comparison Operator *</label>
-                            <select id="mqtt-monitor-operator">
-                                <option value="greaterthan">Greater Than (&gt;)</option>
-                                <option value="lessthan">Less Than (&lt;)</option>
-                                <option value="equal">Equal (=)</option>
-                            </select>
-                        </div>
-                        <div class="form-group">
-                            <label class="checkbox-group">
-                                <input type="checkbox" id="mqtt-monitor-safe-when-true" checked>
-                                <span>Safe when comparison is TRUE</span>
-                            </label>
-                            <div class="info-text">If unchecked, monitor reports UNSAFE when comparison is true</div>
-                        </div>
-                    </div>
-                    <div class="form-group">
-                        <label>Timeout (seconds)</label>
-                        <input type="number" id="mqtt-monitor-timeout" value="300">
-                        <div class="info-text">Mark monitor as unsafe if no data received within this period (default: 300s, 0 to disable, negative to ignore completely)</div>
-                    </div>
-                    <div class="form-group">
-                        <label>Hold Time (seconds)</label>
-                        <input type="number" id="mqtt-monitor-hold-time" value="0" min="0">
-                        <div class="info-text">Minimum time a condition must hold before changing state (0 = immediate change, no hold time)</div>
-                    </div>
-
-                    <h3>Safety Integration</h3>
-                    <div class="form-group">
-                        <label class="checkbox-group">
-                            <input type="checkbox" id="mqtt-monitor-include-in-safety" checked>
-                            <span>Include in Safety Monitor</span>
-                        </label>
-                        <div class="info-text">When checked, this monitor contributes to the overall safety status</div>
-                    </div>
-
-                    <button class="btn btn-success" onclick="saveMqttMonitor()">Save</button>
-                    <button class="btn btn-secondary" onclick="cancelMqttMonitor()">Cancel</button>
+                <div class="form-group">
+                    <label for="mqtt-monitor-topic">Topic *</label>
+                    <input type="text" id="mqtt-monitor-topic" placeholder="e.g., observatory/power/solar1">
+                </div>
+            </div>
+            <div class="form-row">
+                <div class="form-group">
+                    <label for="mqtt-monitor-json-path">JSON Path</label>
+                    <input type="text" id="mqtt-monitor-json-path" placeholder="e.g., Volts.1 or Temperature">
+                    <span class="info-text">Key name from JSON object (leave blank for raw numeric values). Handles keys with dots automatically.</span>
+                </div>
+                <div class="form-group">
+                    <label for="mqtt-monitor-threshold">Threshold Value *</label>
+                    <input type="number" step="0.01" id="mqtt-monitor-threshold" placeholder="e.g., 12.00">
+                </div>
+            </div>
+            <div class="form-row">
+                <div class="form-group">
+                    <label for="mqtt-monitor-operator">Comparison Operator *</label>
+                    <select id="mqtt-monitor-operator">
+                        <option value="greaterthan">Greater Than (&gt;)</option>
+                        <option value="lessthan">Less Than (&lt;)</option>
+                        <option value="equal">Equal (=)</option>
+                    </select>
+                </div>
+                <div class="form-group">
+                    <label>When the comparison is true</label>
+                    <label class="switch-label">
+                        <input type="checkbox" id="mqtt-monitor-safe-when-true" checked>
+                        <span class="slider"></span>
+                        <span>Monitor reports:</span>
+                        <span class="state" data-on="Safe" data-off="UNSAFE"></span>
+                    </label>
+                </div>
+            </div>
+            <div class="form-row">
+                <div class="form-group">
+                    <label for="mqtt-monitor-timeout">Timeout (seconds)</label>
+                    <input type="number" id="mqtt-monitor-timeout" value="300">
+                    <span class="info-text">Unsafe if no data arrives within this time. 0 disables the timeout; a negative value ignores the monitor completely.</span>
+                </div>
+                <div class="form-group">
+                    <label for="mqtt-monitor-hold-time">Hold Time (seconds)</label>
+                    <input type="number" id="mqtt-monitor-hold-time" value="0" min="0">
+                    <span class="info-text">How long a new state must last before it is used. 0 changes state immediately.</span>
                 </div>
             </div>
 
-            <!-- Alpaca Monitors Tab -->
-            <div id="tab-alpaca-monitors" class="tab-content">
-                <div class="section">
-                    <h2>ASCOM Alpaca Monitors</h2>
-                    <button class="btn btn-primary" onclick="showAddAlpacaMonitor()">Add Alpaca Monitor</button>
-                    <div id="alpaca-monitors-list" class="list-container"></div>
+            <div class="form-group">
+                <label class="switch-label">
+                    <input type="checkbox" id="mqtt-monitor-include-in-safety" checked>
+                    <span class="slider"></span>
+                    <span>Safety Monitor:</span>
+                    <span class="state" data-on="Included" data-off="Not included"></span>
+                </label>
+                <span class="info-text">When not included, the monitor still runs and can feed switches, but doesn't affect overall safety.</span>
+            </div>
+
+            <div class="button-row">
+                <button class="tbtn primary" onclick="saveMqttMonitor()">Save</button>
+                <button class="tbtn" onclick="cancelMqttMonitor()">Cancel</button>
+            </div>
+        </div>
+
+        <div class="card">
+            <div class="card-head">
+                <h2>MQTT Servers</h2>
+                <button class="tbtn primary" onclick="showAddMqttServer()">Add MQTT Server</button>
+            </div>
+            <div id="mqtt-servers-list" class="table-wrap"></div>
+        </div>
+
+        <div id="mqtt-server-form" class="card form-card" style="display: none;">
+            <h2>Add/Edit MQTT Server</h2>
+            <div class="form-row">
+                <div class="form-group">
+                    <label for="mqtt-server-id">Server ID *</label>
+                    <input type="text" id="mqtt-server-id" placeholder="e.g., mqtt-main">
                 </div>
+                <div class="form-group">
+                    <label for="mqtt-server-host">Host *</label>
+                    <input type="text" id="mqtt-server-host" placeholder="e.g., mqtt.example.com">
+                </div>
+            </div>
+            <div class="form-row">
+                <div class="form-group">
+                    <label for="mqtt-server-port">Port *</label>
+                    <input type="number" id="mqtt-server-port" value="1883">
+                </div>
+                <div class="form-group">
+                    <label for="mqtt-server-username">Username (optional)</label>
+                    <input type="text" id="mqtt-server-username">
+                </div>
+            </div>
+            <div class="form-group">
+                <label for="mqtt-server-password">Password (optional)</label>
+                <input type="password" id="mqtt-server-password">
+            </div>
+            <div class="button-row">
+                <button class="tbtn primary" onclick="saveMqttServer()">Save</button>
+                <button class="tbtn" onclick="cancelMqttServer()">Cancel</button>
+            </div>
+        </div>
+    </div>
 
-                <div id="alpaca-monitor-form" class="section" style="display: none;">
-                    <h2>Add/Edit ASCOM Alpaca Monitor</h2>
-                    <div class="form-row">
-                        <div class="form-group">
-                            <label>Monitor ID *</label>
-                            <input type="text" id="alpaca-monitor-id" placeholder="e.g., roof-safety">
-                        </div>
-                        <div class="form-group">
-                            <label>Monitor Name *</label>
-                            <input type="text" id="alpaca-monitor-name" placeholder="e.g., Roof Safety Monitor">
-                        </div>
-                    </div>
-                    <div class="form-row">
-                        <div class="form-group">
-                            <label>Host *</label>
-                            <input type="text" id="alpaca-monitor-host" placeholder="e.g., 192.168.1.100">
-                        </div>
-                        <div class="form-group">
-                            <label>Port *</label>
-                            <input type="number" id="alpaca-monitor-port" value="11111">
-                        </div>
-                    </div>
-                    <div class="form-row">
-                        <div class="form-group">
-                            <label>Device Type *</label>
-                            <input type="text" id="alpaca-monitor-device-type" placeholder="e.g., safetymonitor">
-                            <div class="info-text">Device type in lowercase (safetymonitor, switch, etc.)</div>
-                        </div>
-                        <div class="form-group">
-                            <label>Device Number *</label>
-                            <input type="number" id="alpaca-monitor-device-number" value="0">
-                        </div>
-                    </div>
-                    <div class="form-row">
-                        <div class="form-group">
-                            <label>Property *</label>
-                            <input type="text" id="alpaca-monitor-property" placeholder="e.g., issafe">
-                            <div class="info-text">Property name in lowercase (issafe, value, etc.)</div>
-                        </div>
-                        <div class="form-group">
-                            <label>Threshold Value *</label>
-                            <input type="number" step="0.01" id="alpaca-monitor-threshold" placeholder="e.g., 1.0">
-                        </div>
-                    </div>
-                    <div class="form-row">
-                        <div class="form-group">
-                            <label>Comparison Operator *</label>
-                            <select id="alpaca-monitor-operator">
-                                <option value="greaterthan">Greater Than (&gt;)</option>
-                                <option value="lessthan">Less Than (&lt;)</option>
-                                <option value="equal">Equal (=)</option>
-                            </select>
-                        </div>
-                        <div class="form-group">
-                            <label class="checkbox-group">
-                                <input type="checkbox" id="alpaca-monitor-safe-when-true" checked>
-                                <span>Safe when comparison is TRUE</span>
-                            </label>
-                            <div class="info-text">If unchecked, monitor reports UNSAFE when comparison is true</div>
-                        </div>
-                    </div>
-                    <div class="form-group">
-                        <label>Timeout (seconds)</label>
-                        <input type="number" id="alpaca-monitor-timeout" value="300">
-                        <div class="info-text">Mark monitor as unsafe if no data received within this period (default: 300s, 0 to disable, negative to ignore completely)</div>
-                    </div>
-                    <div class="form-group">
-                        <label>Hold Time (seconds)</label>
-                        <input type="number" id="alpaca-monitor-hold-time" value="0" min="0">
-                        <div class="info-text">Minimum time a condition must hold before changing state (0 = immediate change, no hold time)</div>
-                    </div>
+    <!-- Alpaca: monitors, then discovery -->
+    <div id="tab-alpaca" class="tab-content">
+        <div class="card">
+            <div class="card-head">
+                <h2>ASCOM Alpaca Monitors</h2>
+                <button class="tbtn primary" onclick="showAddAlpacaMonitor()">Add Alpaca Monitor</button>
+            </div>
+            <div id="alpaca-monitors-list" class="table-wrap"></div>
+        </div>
 
-                    <h3>Safety Integration</h3>
-                    <div class="form-group">
-                        <label class="checkbox-group">
-                            <input type="checkbox" id="alpaca-monitor-include-in-safety" checked>
-                            <span>Include in Safety Monitor</span>
-                        </label>
-                        <div class="info-text">When checked, this monitor contributes to the overall safety status</div>
-                    </div>
-
-                    <button class="btn btn-success" onclick="saveAlpacaMonitor()">Save</button>
-                    <button class="btn btn-secondary" onclick="cancelAlpacaMonitor()">Cancel</button>
+        <div id="alpaca-monitor-form" class="card form-card" style="display: none;">
+            <h2>Add/Edit ASCOM Alpaca Monitor</h2>
+            <div class="form-row">
+                <div class="form-group">
+                    <label for="alpaca-monitor-id">Monitor ID *</label>
+                    <input type="text" id="alpaca-monitor-id" placeholder="e.g., roof-safety">
+                </div>
+                <div class="form-group">
+                    <label for="alpaca-monitor-name">Monitor Name *</label>
+                    <input type="text" id="alpaca-monitor-name" placeholder="e.g., Roof Safety Monitor">
+                </div>
+            </div>
+            <div class="form-row">
+                <div class="form-group">
+                    <label for="alpaca-monitor-host">Host *</label>
+                    <input type="text" id="alpaca-monitor-host" placeholder="e.g., 192.168.1.100">
+                </div>
+                <div class="form-group">
+                    <label for="alpaca-monitor-port">Port *</label>
+                    <input type="number" id="alpaca-monitor-port" value="11111">
+                </div>
+            </div>
+            <div class="form-row">
+                <div class="form-group">
+                    <label for="alpaca-monitor-device-type">Device Type *</label>
+                    <input type="text" id="alpaca-monitor-device-type" placeholder="e.g., safetymonitor">
+                    <span class="info-text">Device type in lowercase (safetymonitor, switch, etc.)</span>
+                </div>
+                <div class="form-group">
+                    <label for="alpaca-monitor-device-number">Device Number *</label>
+                    <input type="number" id="alpaca-monitor-device-number" value="0">
+                </div>
+            </div>
+            <div class="form-row">
+                <div class="form-group">
+                    <label for="alpaca-monitor-property">Property *</label>
+                    <input type="text" id="alpaca-monitor-property" placeholder="e.g., issafe">
+                    <span class="info-text">Property name in lowercase (issafe, value, etc.)</span>
+                </div>
+                <div class="form-group">
+                    <label for="alpaca-monitor-threshold">Threshold Value *</label>
+                    <input type="number" step="0.01" id="alpaca-monitor-threshold" placeholder="e.g., 1.0">
+                </div>
+            </div>
+            <div class="form-row">
+                <div class="form-group">
+                    <label for="alpaca-monitor-operator">Comparison Operator *</label>
+                    <select id="alpaca-monitor-operator">
+                        <option value="greaterthan">Greater Than (&gt;)</option>
+                        <option value="lessthan">Less Than (&lt;)</option>
+                        <option value="equal">Equal (=)</option>
+                    </select>
+                </div>
+                <div class="form-group">
+                    <label>When the comparison is true</label>
+                    <label class="switch-label">
+                        <input type="checkbox" id="alpaca-monitor-safe-when-true" checked>
+                        <span class="slider"></span>
+                        <span>Monitor reports:</span>
+                        <span class="state" data-on="Safe" data-off="UNSAFE"></span>
+                    </label>
+                </div>
+            </div>
+            <div class="form-row">
+                <div class="form-group">
+                    <label for="alpaca-monitor-timeout">Timeout (seconds)</label>
+                    <input type="number" id="alpaca-monitor-timeout" value="300">
+                    <span class="info-text">Unsafe if no data arrives within this time. 0 disables the timeout; a negative value ignores the monitor completely.</span>
+                </div>
+                <div class="form-group">
+                    <label for="alpaca-monitor-hold-time">Hold Time (seconds)</label>
+                    <input type="number" id="alpaca-monitor-hold-time" value="0" min="0">
+                    <span class="info-text">How long a new state must last before it is used. 0 changes state immediately.</span>
                 </div>
             </div>
 
-            <!-- Switches Tab -->
-            <div id="tab-switches" class="tab-content">
-                <div class="section">
-                    <h2>Aggregated Switches</h2>
-                    <p style="color: #666; margin-bottom: 15px;">
-                        Define switches that aggregate multiple monitors with configurable logic.
-                        Use ANY (OR), ALL (AND), or N-out-of-M logic to combine monitor states.
-                    </p>
-                    <button class="btn btn-primary" onclick="showAddSwitch()">Add Switch</button>
-                    <div id="switches-list" class="list-container"></div>
-                </div>
-
-                <div id="switch-form" class="section" style="display: none;">
-                    <h2 id="switch-form-title">Add Switch</h2>
-                    <div class="form-row">
-                        <div class="form-group">
-                            <label>Switch ID *</label>
-                            <input type="text" id="switch-id" placeholder="e.g., is-cloudy">
-                            <div class="info-text">Unique identifier for this switch</div>
-                        </div>
-                        <div class="form-group">
-                            <label>Switch Name *</label>
-                            <input type="text" id="switch-name" placeholder="e.g., Is Cloudy">
-                            <div class="info-text">Display name shown in ASCOM clients</div>
-                        </div>
-                    </div>
-                    <div class="form-group">
-                        <label>Description</label>
-                        <input type="text" id="switch-description" placeholder="e.g., Cloud detection from multiple sensors">
-                    </div>
-                    <div class="form-row">
-                        <div class="form-group">
-                            <label>Logic *</label>
-                            <select id="switch-logic">
-                                <option value="any">ANY - Triggered if ANY source is triggered (OR)</option>
-                                <option value="all">ALL - Triggered only if ALL sources are triggered (AND)</option>
-                                <option value="min_of">MIN OF - Triggered if at least N sources are triggered</option>
-                            </select>
-                        </div>
-                        <div class="form-group" id="switch-min-count-group" style="display: none;">
-                            <label>Minimum Count *</label>
-                            <input type="number" id="switch-min-count" value="2" min="1">
-                            <div class="info-text">Number of sources that must be triggered</div>
-                        </div>
-                    </div>
-                    <div class="form-group">
-                        <label>Source Monitors *</label>
-                        <div id="switch-sources-container" class="sources-container">
-                            <!-- Checkboxes will be populated dynamically -->
-                        </div>
-                        <div class="info-text">Select monitors to aggregate into this switch</div>
-                    </div>
-                    <div class="form-row">
-                        <div class="form-group">
-                            <label>Timeout (seconds) *</label>
-                            <input type="number" id="switch-timeout" value="300" min="1">
-                            <div class="info-text">Sources without data within this time are considered triggered</div>
-                        </div>
-                        <div class="form-group">
-                            <label>Hold Time (seconds)</label>
-                            <input type="number" id="switch-hold-time" value="0" min="0">
-                            <div class="info-text">Time a state must persist before the switch changes (prevents flapping)</div>
-                        </div>
-                    </div>
-                    <div class="form-group">
-                        <label>
-                            <input type="checkbox" id="switch-enabled" checked>
-                            Enabled
-                        </label>
-                    </div>
-                    <button class="btn btn-success" onclick="saveSwitch()">Save</button>
-                    <button class="btn btn-secondary" onclick="cancelSwitch()">Cancel</button>
-                </div>
+            <div class="form-group">
+                <label class="switch-label">
+                    <input type="checkbox" id="alpaca-monitor-include-in-safety" checked>
+                    <span class="slider"></span>
+                    <span>Safety Monitor:</span>
+                    <span class="state" data-on="Included" data-off="Not included"></span>
+                </label>
+                <span class="info-text">When not included, the monitor still runs and can feed switches, but doesn't affect overall safety.</span>
             </div>
 
-            <!-- Weather Devices Tab -->
-            <div id="tab-weather-devices" class="tab-content">
-                <div id="weather-overview">
-                    <div class="section">
-                        <h2>Aggregate Weather Device</h2>
-                        <div class="info-text" style="margin-bottom: 12px;">
-                            ObservingConditions device 0 serves each measurement from the first source in its priority list
-                            with fresh data. Once two or more sources are enabled, each source is also served as its own device (1, 2, ...).
-                        </div>
-                        <div id="weather-aggregate-summary" class="list-container"></div>
-                    </div>
+            <div class="button-row">
+                <button class="tbtn primary" onclick="saveAlpacaMonitor()">Save</button>
+                <button class="tbtn" onclick="cancelAlpacaMonitor()">Cancel</button>
+            </div>
+        </div>
 
-                    <div class="section">
-                        <h2>Weather Sources</h2>
-                        <button class="btn btn-primary" onclick="showAddWeatherDevice()">Add Weather Source</button>
-                        <div id="weather-devices-list" class="list-container"></div>
+        <div class="card">
+            <div class="card-head">
+                <h2>Alpaca Device Discovery</h2>
+                <span id="discovery-status" class="muted"></span>
+                <button class="tbtn primary" onclick="scanForDevices()">Scan Network</button>
+            </div>
+            <p class="info-text card-intro">Scan your network for ASCOM Alpaca devices that can be added as monitors.</p>
+            <div id="discovered-devices-list" class="table-wrap">
+                <p class="empty">Click "Scan Network" to discover Alpaca devices.</p>
+            </div>
+
+            <h3>Probe Specific Host</h3>
+            <p class="info-text card-intro">Check a specific host and port for an Alpaca server, e.g. one on another subnet that doesn't answer discovery.</p>
+            <div class="form-row">
+                <div class="form-group">
+                    <label for="probe-host">Host *</label>
+                    <input type="text" id="probe-host" placeholder="e.g., 192.168.1.100">
+                </div>
+                <div class="form-group">
+                    <label for="probe-port">Port *</label>
+                    <input type="number" id="probe-port" value="11111">
+                </div>
+                <div class="form-group align-end">
+                    <button class="tbtn primary" onclick="probeHost()">Probe</button>
+                </div>
+            </div>
+            <div id="probe-result" class="table-wrap"></div>
+        </div>
+    </div>
+
+    <!-- Weather -->
+    <div id="tab-weather-devices" class="tab-content">
+        <div id="weather-overview">
+            <div class="card">
+                <div class="card-head">
+                    <h2>Aggregate Weather Device</h2>
+                    <button class="tbtn primary" onclick="editWeatherAggregate()">Edit</button>
+                </div>
+                <p class="info-text card-intro">
+                    ObservingConditions device 0 serves each measurement from the first source in its priority list
+                    with fresh data. Once two or more sources are enabled, each source is also served as its own device (1, 2, ...).
+                </p>
+                <div id="weather-aggregate-summary"></div>
+            </div>
+
+            <div class="card">
+                <div class="card-head">
+                    <h2>Weather Sources</h2>
+                    <button class="tbtn primary" onclick="showAddWeatherDevice()">Add Weather Source</button>
+                </div>
+                <div id="weather-devices-list" class="table-wrap"></div>
+            </div>
+        </div>
+
+        <div id="weather-device-form" class="card form-card" style="display: none;">
+            <h2 id="weather-device-form-title">Add Weather Source</h2>
+            <div class="form-row">
+                <div class="form-group" id="weather-device-number-group">
+                    <label for="weather-device-number">Device Number *</label>
+                    <input type="number" id="weather-device-number" value="1" min="1">
+                    <span class="info-text">ASCOM device number when served individually (1, 2, ...). Device 0 is the aggregate.</span>
+                </div>
+                <div class="form-group">
+                    <label for="weather-device-name">Device Name *</label>
+                    <input type="text" id="weather-device-name" placeholder="e.g., Tempest Weather Station">
+                </div>
+            </div>
+            <div class="form-group">
+                <label for="weather-device-description">Description</label>
+                <input type="text" id="weather-device-description" placeholder="e.g., WeatherFlow Tempest all-in-one weather station">
+            </div>
+            <div id="weather-source-config">
+                <div class="form-group">
+                    <label for="weather-device-source-type">Data Source *</label>
+                    <select id="weather-device-source-type" onchange="updateWeatherSourceFields()">
+                        <option value="tempest">Tempest Weather Station (UDP)</option>
+                        <option value="ecowitt">Ecowitt Gateway (HTTP polling)</option>
+                        <option value="alpaca">ASCOM Alpaca ObservingConditions (HTTP polling)</option>
+                        <option value="weatherunderground">Weather Underground PWS (cloud API)</option>
+                    </select>
+                </div>
+                <div id="tempest-fields">
+                    <div class="form-group">
+                        <label for="weather-device-tempest-serial">Tempest Serial Number (optional)</label>
+                        <input type="text" id="weather-device-tempest-serial" placeholder="e.g., ST-00012345">
+                        <span class="info-text">Leave empty to accept data from any Tempest device on the network</span>
                     </div>
                 </div>
-
-                <div id="weather-device-form" class="section" style="display: none;">
-                    <h2 id="weather-device-form-title">Add Weather Source</h2>
+                <div id="alpaca-fields" style="display: none;">
                     <div class="form-row">
-                        <div class="form-group" id="weather-device-number-group">
-                            <label>Device Number *</label>
-                            <input type="number" id="weather-device-number" value="1" min="1">
-                            <div class="info-text">ASCOM device number when served individually (1, 2, ...). Device 0 is the aggregate.</div>
+                        <div class="form-group">
+                            <label for="weather-device-alpaca-host">Alpaca Host *</label>
+                            <input type="text" id="weather-device-alpaca-host" placeholder="e.g., skycon.local or 192.168.1.60">
                         </div>
                         <div class="form-group">
-                            <label>Device Name *</label>
-                            <input type="text" id="weather-device-name" placeholder="e.g., Tempest Weather Station">
+                            <label for="weather-device-alpaca-port">Port</label>
+                            <input type="number" id="weather-device-alpaca-port" value="11111" min="1" max="65535">
+                        </div>
+                    </div>
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label for="weather-device-alpaca-device">Remote Device Number</label>
+                            <input type="number" id="weather-device-alpaca-device" value="0" min="0">
+                        </div>
+                        <div class="form-group">
+                            <label for="weather-device-alpaca-interval">Poll Interval (seconds)</label>
+                            <input type="number" id="weather-device-alpaca-interval" value="30" min="5">
                         </div>
                     </div>
                     <div class="form-group">
-                        <label>Description</label>
-                        <input type="text" id="weather-device-description" placeholder="e.g., WeatherFlow Tempest all-in-one weather station">
+                        <button type="button" class="tbtn" onclick="detectAlpacaProperties()">Detect Properties</button>
+                        <span class="info-text">Reads the device and lists the ObservingConditions properties it implements. Only checked properties are used.</span>
+                        <div id="weather-device-alpaca-properties" style="margin-top: 10px;"></div>
                     </div>
-                    <div id="weather-source-config">
-                    <div class="form-group">
-                        <label>Data Source *</label>
-                        <select id="weather-device-source-type" onchange="updateWeatherSourceFields()">
-                            <option value="tempest">Tempest Weather Station (UDP)</option>
-                            <option value="ecowitt">Ecowitt Gateway (HTTP polling)</option>
-                            <option value="alpaca">ASCOM Alpaca ObservingConditions (HTTP polling)</option>
-                            <option value="weatherunderground">Weather Underground PWS (cloud API)</option>
-                        </select>
-                    </div>
-                    <div id="tempest-fields">
+                </div>
+                <div id="ecowitt-fields" style="display: none;">
+                    <div class="form-row">
                         <div class="form-group">
-                            <label>Tempest Serial Number (optional)</label>
-                            <input type="text" id="weather-device-tempest-serial" placeholder="e.g., ST-00012345">
-                            <div class="info-text">Leave empty to accept data from any Tempest device on the network</div>
-                        </div>
-                    </div>
-                    <div id="alpaca-fields" style="display: none;">
-                        <div class="form-row">
-                            <div class="form-group">
-                                <label>Alpaca Host *</label>
-                                <input type="text" id="weather-device-alpaca-host" placeholder="e.g., skycon.local or 192.168.1.60">
-                            </div>
-                            <div class="form-group">
-                                <label>Port</label>
-                                <input type="number" id="weather-device-alpaca-port" value="11111" min="1" max="65535">
-                            </div>
-                            <div class="form-group">
-                                <label>Remote Device Number</label>
-                                <input type="number" id="weather-device-alpaca-device" value="0" min="0">
-                            </div>
-                            <div class="form-group">
-                                <label>Poll Interval (seconds)</label>
-                                <input type="number" id="weather-device-alpaca-interval" value="30" min="5">
-                            </div>
+                            <label for="weather-device-ecowitt-host">Gateway Host *</label>
+                            <input type="text" id="weather-device-ecowitt-host" placeholder="e.g., ecowitt.local or 192.168.1.50">
+                            <span class="info-text">Hostname or IP of a GW1100/GW2000/GW3000 gateway; polls /get_livedata_info</span>
                         </div>
                         <div class="form-group">
-                            <button type="button" class="btn btn-secondary" onclick="detectAlpacaProperties()">Detect Properties</button>
-                            <div class="info-text">Reads the device and lists the ObservingConditions properties it implements. Only checked properties are used.</div>
-                            <div id="weather-device-alpaca-properties" style="margin-top: 10px;"></div>
+                            <label for="weather-device-ecowitt-interval">Poll Interval (seconds)</label>
+                            <input type="number" id="weather-device-ecowitt-interval" value="30" min="5">
                         </div>
                     </div>
-                    <div id="ecowitt-fields" style="display: none;">
-                        <div class="form-row">
-                            <div class="form-group">
-                                <label>Gateway Host *</label>
-                                <input type="text" id="weather-device-ecowitt-host" placeholder="e.g., ecowitt.local or 192.168.1.50">
-                                <div class="info-text">Hostname or IP of a GW1100/GW2000/GW3000 gateway; polls /get_livedata_info</div>
-                            </div>
-                            <div class="form-group">
-                                <label>Poll Interval (seconds)</label>
-                                <input type="number" id="weather-device-ecowitt-interval" value="30" min="5">
-                            </div>
-                        </div>
-                    </div>
-                    <div id="wu-fields" style="display: none;">
-                        <div class="form-row">
-                            <div class="form-group">
-                                <label>Station ID *</label>
-                                <input type="text" id="weather-device-wu-station" placeholder="e.g., KMABOSTON123">
-                            </div>
-                            <div class="form-group">
-                                <label>API Key *</label>
-                                <input type="password" id="weather-device-wu-apikey" placeholder="Your WU API key" autocomplete="off">
-                            </div>
-                            <div class="form-group">
-                                <label>Poll Interval (seconds)</label>
-                                <input type="number" id="weather-device-wu-interval" value="120" min="60">
-                            </div>
+                </div>
+                <div id="wu-fields" style="display: none;">
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label for="weather-device-wu-station">Station ID *</label>
+                            <input type="text" id="weather-device-wu-station" placeholder="e.g., KMABOSTON123">
                         </div>
                         <div class="form-group">
-                            <label>Station Altitude for Pressure (m, optional)</label>
+                            <label for="weather-device-wu-apikey">API Key *</label>
+                            <input type="password" id="weather-device-wu-apikey" placeholder="Your WU API key" autocomplete="off">
+                        </div>
+                    </div>
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label for="weather-device-wu-interval">Poll Interval (seconds)</label>
+                            <input type="number" id="weather-device-wu-interval" value="120" min="60">
+                            <span class="info-text">Personal weather station API keys (wunderground.com &rarr; My Profile &rarr; API Keys) allow 1500 calls/day, so the interval must be at least 60 s.</span>
+                        </div>
+                        <div class="form-group">
+                            <label for="weather-device-wu-altitude">Station Altitude for Pressure (m, optional)</label>
                             <input type="number" step="1" min="0" max="9000" id="weather-device-wu-altitude" placeholder="e.g., 1100">
-                            <div class="info-text">
-                                <strong>Weather Underground only provides sea-level (relative) pressure</strong>, but ASCOM Pressure is the pressure at the station.
-                                Enter the altitude the station uses to calculate its sea-level pressure (for an Ecowitt gateway, the altitude set in its pressure calibration)
-                                and LLAMA converts the value back to station pressure, typically within about 1 hPa. Leave blank to not use pressure from this source.
-                            </div>
                         </div>
-                        <div class="info-text">Personal weather station API keys are issued to station owners (wunderground.com → My Profile → API Keys) and allow 1500 calls/day, so the interval must be at least 60s.</div>
                     </div>
-                    <div class="form-group">
-                        <label class="checkbox-group">
-                            <input type="checkbox" id="weather-device-enabled" checked>
-                            <span>Source Enabled</span>
-                        </label>
-                    </div>
-                    <div class="form-group">
-                        <label class="checkbox-group">
-                            <input type="checkbox" id="weather-device-expose" checked>
-                            <span>Serve as its own ASCOM device</span>
-                        </label>
-                        <div class="info-text">Only applies when two or more sources are enabled. The source still feeds the aggregate device either way.</div>
-                    </div>
-                    </div>
-                    <div class="form-group">
-                        <label class="checkbox-group">
-                            <input type="checkbox" id="weather-device-auto-connect" checked>
-                            <span>Auto-Connect on Startup</span>
-                        </label>
-                        <div class="info-text">If checked, device will start in connected state (no manual connect required)</div>
-                    </div>
+                    <span class="info-text" style="margin: -6px 0 14px">
+                        <strong>Weather Underground only provides sea-level (relative) pressure</strong>, but ASCOM Pressure is the pressure at the station.
+                        Enter the altitude the station uses to calculate its sea-level pressure (for an Ecowitt gateway, the altitude set in its pressure calibration)
+                        and LLAMA converts the value back to station pressure, typically within about 1 hPa. Leave blank to not use pressure from this source.
+                    </span>
+                </div>
+                <div class="form-group">
+                    <label class="switch-label">
+                        <input type="checkbox" id="weather-device-enabled" checked>
+                        <span class="slider"></span>
+                        <span>Source:</span>
+                        <span class="state"></span>
+                    </label>
+                </div>
+                <div class="form-group">
+                    <label class="switch-label">
+                        <input type="checkbox" id="weather-device-expose" checked>
+                        <span class="slider"></span>
+                        <span>Serve as its own ASCOM device:</span>
+                        <span class="state" data-on="Yes" data-off="No"></span>
+                    </label>
+                    <span class="info-text">Only applies when two or more sources are enabled. The source feeds the aggregate device either way.</span>
+                </div>
+            </div>
+            <div class="form-group">
+                <label class="switch-label">
+                    <input type="checkbox" id="weather-device-auto-connect" checked>
+                    <span class="slider"></span>
+                    <span>Auto-Connect on Startup:</span>
+                    <span class="state"></span>
+                </label>
+                <span class="info-text">When disabled, an ASCOM client must connect the device before reading it.</span>
+            </div>
 
-                    <div id="weather-aggregate-fields" style="display: none;">
-                        <h3>Source Selection</h3>
+            <div id="weather-aggregate-fields" style="display: none;">
+                <h3>Source Selection</h3>
+                <div class="form-row">
+                    <div class="form-group">
+                        <label for="weather-aggregate-stale-after">Stale After (seconds)</label>
+                        <input type="number" id="weather-aggregate-stale-after" value="300" min="1">
+                        <span class="info-text">A source whose data is older than this is skipped in favour of the next one. If every source is stale, the newest data is still served and safety timeouts apply. Keep this well above each source's report interval (Tempest: 60 s).</span>
+                    </div>
+                    <div class="form-group">
+                        <label for="weather-aggregate-return-after">Return After (seconds)</label>
+                        <input type="number" id="weather-aggregate-return-after" value="300" min="0">
+                        <span class="info-text">After falling back, a higher-priority source is used again only once it has reported without gaps for this long. Prevents switching back and forth when a source is intermittent.</span>
+                    </div>
+                </div>
+                <div class="form-group">
+                    <label>Default Source Order</label>
+                    <span class="info-text" style="margin: 0 0 6px">Sources are used in the numbered order; the first one with fresh data wins. Click a source to stop or start using it, and use &lsaquo; &rsaquo; to move it. With every source used in device-number order, new sources are included automatically.</span>
+                    <div id="weather-aggregate-order"></div>
+                </div>
+                <div class="form-group">
+                    <label>Per-Measurement Source Order</label>
+                    <span class="info-text" style="margin: 0 0 6px">Each measurement lists only the sources that provide it, with their current values. Rows follow the default order until you change them; Reset returns a row to the default.</span>
+                    <div id="weather-aggregate-properties"></div>
+                </div>
+            </div>
+
+            <h3>Safety Thresholds (Optional)</h3>
+            <div class="form-group">
+                <label class="switch-label">
+                    <input type="checkbox" id="weather-safety-enabled" onchange="toggleWeatherSafetyFields()">
+                    <span class="slider"></span>
+                    <span>Safety Monitoring:</span>
+                    <span class="state"></span>
+                </label>
+                <span class="info-text">When enabled, the thresholds below count toward overall safety. When disabled, this device only serves data.</span>
+            </div>
+
+            <div id="weather-safety-fields" style="display: none;">
+                <div class="form-row">
+                    <div class="form-group">
+                        <label for="weather-safety-timeout">Timeout (seconds)</label>
+                        <input type="number" id="weather-safety-timeout" value="300" min="0">
+                        <span class="info-text">Unsafe if a monitored measurement has no data within this time</span>
+                    </div>
+                    <div class="form-group">
+                        <label for="weather-safety-hold-time">Hold Time (seconds)</label>
+                        <input type="number" id="weather-safety-hold-time" value="60" min="0">
+                        <span class="info-text">How long a new state must last before it is used</span>
+                    </div>
+                </div>
+
+                <!-- Temperature Threshold -->
+                <div class="threshold-section">
+                    <label class="switch-label">
+                        <input type="checkbox" id="weather-threshold-temperature-enabled" onchange="toggleThresholdFields('temperature')">
+                        <span class="slider"></span>
+                        <span>Temperature Threshold:</span>
+                        <span class="state"></span>
+                    </label>
+                    <div id="weather-threshold-temperature-fields" class="threshold-fields" style="display: none;">
                         <div class="form-row">
                             <div class="form-group">
-                                <label>Stale After (seconds)</label>
-                                <input type="number" id="weather-aggregate-stale-after" value="300" min="1">
-                                <div class="info-text">A source whose data is older than this is skipped in favour of the next one. If every source is stale, the newest data is still served and safety timeouts apply. Keep this well above each source's report interval (Tempest: 60s).</div>
+                                <label for="weather-threshold-temperature">Threshold (&deg;C)</label>
+                                <input type="number" step="0.1" id="weather-threshold-temperature" value="-10">
                             </div>
                             <div class="form-group">
-                                <label>Return After (seconds)</label>
-                                <input type="number" id="weather-aggregate-return-after" value="300" min="0">
-                                <div class="info-text">After falling back, a higher-priority source is used again only once it has reported without gaps for this long. Prevents switching back and forth when a source is intermittent.</div>
+                                <label for="weather-threshold-temperature-operator">Operator</label>
+                                <select id="weather-threshold-temperature-operator">
+                                    <option value="greaterthan">Greater Than</option>
+                                    <option value="lessthan" selected>Less Than</option>
+                                    <option value="equal">Equal</option>
+                                </select>
+                            </div>
+                            <div class="form-group">
+                                <label class="switch-label">
+                                    <input type="checkbox" id="weather-threshold-temperature-safe-when-true">
+                                    <span class="slider"></span>
+                                    <span>When true:</span>
+                                    <span class="state" data-on="Safe" data-off="UNSAFE"></span>
+                                </label>
                             </div>
                         </div>
-                        <div class="form-group">
-                            <label>Default Source Order</label>
-                            <div class="info-text" style="margin-bottom: 6px;">Sources are used in the numbered order; the first one with fresh data wins. Click a source to stop or start using it, and use ‹ › to move it. With every source used in device-number order, new sources are included automatically.</div>
-                            <div id="weather-aggregate-order"></div>
-                        </div>
-                        <div class="form-group">
-                            <label>Per-Measurement Source Order</label>
-                            <div class="info-text" style="margin-bottom: 6px;">Each measurement lists only the sources that provide it, with their current values. Rows follow the default order until you change them; Reset returns a row to the default.</div>
-                            <div id="weather-aggregate-properties"></div>
-                        </div>
                     </div>
+                </div>
 
-                    <h3>Safety Thresholds (Optional)</h3>
-                    <div class="form-group">
-                        <label class="checkbox-group">
-                            <input type="checkbox" id="weather-safety-enabled" onchange="toggleWeatherSafetyFields()">
-                            <span>Enable Safety Monitoring</span>
-                        </label>
-                        <div class="info-text">Monitor weather conditions and integrate with Safety Monitor</div>
-                    </div>
-
-                    <div id="weather-safety-fields" style="display: none;">
+                <!-- Humidity Threshold -->
+                <div class="threshold-section">
+                    <label class="switch-label">
+                        <input type="checkbox" id="weather-threshold-humidity-enabled" onchange="toggleThresholdFields('humidity')">
+                        <span class="slider"></span>
+                        <span>Humidity Threshold:</span>
+                        <span class="state"></span>
+                    </label>
+                    <div id="weather-threshold-humidity-fields" class="threshold-fields" style="display: none;">
                         <div class="form-row">
                             <div class="form-group">
-                                <label>Timeout (seconds)</label>
-                                <input type="number" id="weather-safety-timeout" value="300" min="0">
-                                <div class="info-text">Mark unsafe if no data received within this period</div>
+                                <label for="weather-threshold-humidity">Threshold (%)</label>
+                                <input type="number" step="0.1" id="weather-threshold-humidity" value="85">
                             </div>
                             <div class="form-group">
-                                <label>Hold Time (seconds)</label>
-                                <input type="number" id="weather-safety-hold-time" value="60" min="0">
-                                <div class="info-text">Minimum time before state change</div>
+                                <label for="weather-threshold-humidity-operator">Operator</label>
+                                <select id="weather-threshold-humidity-operator">
+                                    <option value="greaterthan" selected>Greater Than</option>
+                                    <option value="lessthan">Less Than</option>
+                                    <option value="equal">Equal</option>
+                                </select>
                             </div>
-                        </div>
-
-                        <!-- Temperature Threshold -->
-                        <div class="threshold-section">
-                            <label class="checkbox-group">
-                                <input type="checkbox" id="weather-threshold-temperature-enabled" onchange="toggleThresholdFields('temperature')">
-                                <span>Temperature Threshold</span>
-                            </label>
-                            <div id="weather-threshold-temperature-fields" class="threshold-fields" style="display: none;">
-                                <div class="form-row">
-                                    <div class="form-group">
-                                        <label>Threshold (°C)</label>
-                                        <input type="number" step="0.1" id="weather-threshold-temperature" value="-10">
-                                    </div>
-                                    <div class="form-group">
-                                        <label>Operator</label>
-                                        <select id="weather-threshold-temperature-operator">
-                                            <option value="greaterthan">Greater Than</option>
-                                            <option value="lessthan" selected>Less Than</option>
-                                            <option value="equal">Equal</option>
-                                        </select>
-                                    </div>
-                                    <div class="form-group">
-                                        <label class="checkbox-group">
-                                            <input type="checkbox" id="weather-threshold-temperature-safe-when-true">
-                                            <span>Safe when TRUE</span>
-                                        </label>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
-
-                        <!-- Humidity Threshold -->
-                        <div class="threshold-section">
-                            <label class="checkbox-group">
-                                <input type="checkbox" id="weather-threshold-humidity-enabled" onchange="toggleThresholdFields('humidity')">
-                                <span>Humidity Threshold</span>
-                            </label>
-                            <div id="weather-threshold-humidity-fields" class="threshold-fields" style="display: none;">
-                                <div class="form-row">
-                                    <div class="form-group">
-                                        <label>Threshold (%)</label>
-                                        <input type="number" step="0.1" id="weather-threshold-humidity" value="85">
-                                    </div>
-                                    <div class="form-group">
-                                        <label>Operator</label>
-                                        <select id="weather-threshold-humidity-operator">
-                                            <option value="greaterthan" selected>Greater Than</option>
-                                            <option value="lessthan">Less Than</option>
-                                            <option value="equal">Equal</option>
-                                        </select>
-                                    </div>
-                                    <div class="form-group">
-                                        <label class="checkbox-group">
-                                            <input type="checkbox" id="weather-threshold-humidity-safe-when-true">
-                                            <span>Safe when TRUE</span>
-                                        </label>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
-
-                        <!-- Wind Speed Threshold -->
-                        <div class="threshold-section">
-                            <label class="checkbox-group">
-                                <input type="checkbox" id="weather-threshold-wind_speed-enabled" onchange="toggleThresholdFields('wind_speed')">
-                                <span>Wind Speed Threshold</span>
-                            </label>
-                            <div id="weather-threshold-wind_speed-fields" class="threshold-fields" style="display: none;">
-                                <div class="form-row">
-                                    <div class="form-group">
-                                        <label>Threshold (m/s)</label>
-                                        <input type="number" step="0.1" id="weather-threshold-wind_speed" value="15">
-                                    </div>
-                                    <div class="form-group">
-                                        <label>Operator</label>
-                                        <select id="weather-threshold-wind_speed-operator">
-                                            <option value="greaterthan" selected>Greater Than</option>
-                                            <option value="lessthan">Less Than</option>
-                                            <option value="equal">Equal</option>
-                                        </select>
-                                    </div>
-                                    <div class="form-group">
-                                        <label class="checkbox-group">
-                                            <input type="checkbox" id="weather-threshold-wind_speed-safe-when-true">
-                                            <span>Safe when TRUE</span>
-                                        </label>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
-
-                        <!-- Wind Gust Threshold -->
-                        <div class="threshold-section">
-                            <label class="checkbox-group">
-                                <input type="checkbox" id="weather-threshold-wind_gust-enabled" onchange="toggleThresholdFields('wind_gust')">
-                                <span>Wind Gust Threshold</span>
-                            </label>
-                            <div id="weather-threshold-wind_gust-fields" class="threshold-fields" style="display: none;">
-                                <div class="form-row">
-                                    <div class="form-group">
-                                        <label>Threshold (m/s)</label>
-                                        <input type="number" step="0.1" id="weather-threshold-wind_gust" value="20">
-                                    </div>
-                                    <div class="form-group">
-                                        <label>Operator</label>
-                                        <select id="weather-threshold-wind_gust-operator">
-                                            <option value="greaterthan" selected>Greater Than</option>
-                                            <option value="lessthan">Less Than</option>
-                                            <option value="equal">Equal</option>
-                                        </select>
-                                    </div>
-                                    <div class="form-group">
-                                        <label class="checkbox-group">
-                                            <input type="checkbox" id="weather-threshold-wind_gust-safe-when-true">
-                                            <span>Safe when TRUE</span>
-                                        </label>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
-
-                        <!-- Rain Rate Threshold -->
-                        <div class="threshold-section">
-                            <label class="checkbox-group">
-                                <input type="checkbox" id="weather-threshold-rain_rate-enabled" onchange="toggleThresholdFields('rain_rate')">
-                                <span>Rain Rate Threshold</span>
-                            </label>
-                            <div id="weather-threshold-rain_rate-fields" class="threshold-fields" style="display: none;">
-                                <div class="form-row">
-                                    <div class="form-group">
-                                        <label>Threshold (mm/hr)</label>
-                                        <input type="number" step="0.1" id="weather-threshold-rain_rate" value="0.1">
-                                    </div>
-                                    <div class="form-group">
-                                        <label>Operator</label>
-                                        <select id="weather-threshold-rain_rate-operator">
-                                            <option value="greaterthan" selected>Greater Than</option>
-                                            <option value="lessthan">Less Than</option>
-                                            <option value="equal">Equal</option>
-                                        </select>
-                                    </div>
-                                    <div class="form-group">
-                                        <label class="checkbox-group">
-                                            <input type="checkbox" id="weather-threshold-rain_rate-safe-when-true">
-                                            <span>Safe when TRUE</span>
-                                        </label>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
-
-                        <!-- Sky Brightness Threshold -->
-                        <div class="threshold-section">
-                            <label class="checkbox-group">
-                                <input type="checkbox" id="weather-threshold-sky_brightness-enabled" onchange="toggleThresholdFields('sky_brightness')">
-                                <span>Sky Brightness Threshold</span>
-                            </label>
-                            <div id="weather-threshold-sky_brightness-fields" class="threshold-fields" style="display: none;">
-                                <div class="form-row">
-                                    <div class="form-group">
-                                        <label>Threshold (lux)</label>
-                                        <input type="number" step="0.1" id="weather-threshold-sky_brightness" value="10">
-                                    </div>
-                                    <div class="form-group">
-                                        <label>Operator</label>
-                                        <select id="weather-threshold-sky_brightness-operator">
-                                            <option value="greaterthan" selected>Greater Than</option>
-                                            <option value="lessthan">Less Than</option>
-                                            <option value="equal">Equal</option>
-                                        </select>
-                                    </div>
-                                    <div class="form-group">
-                                        <label class="checkbox-group">
-                                            <input type="checkbox" id="weather-threshold-sky_brightness-safe-when-true">
-                                            <span>Safe when TRUE</span>
-                                        </label>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
-
-                        <!-- Sky Quality Threshold -->
-                        <div class="threshold-section">
-                            <label class="checkbox-group">
-                                <input type="checkbox" id="weather-threshold-sky_quality-enabled" onchange="toggleThresholdFields('sky_quality')">
-                                <span>Sky Quality Threshold</span>
-                            </label>
-                            <div id="weather-threshold-sky_quality-fields" class="threshold-fields" style="display: none;">
-                                <div class="form-row">
-                                    <div class="form-group">
-                                        <label>Threshold (mag/arcsec²)</label>
-                                        <input type="number" step="0.1" id="weather-threshold-sky_quality" value="18">
-                                    </div>
-                                    <div class="form-group">
-                                        <label>Operator</label>
-                                        <select id="weather-threshold-sky_quality-operator">
-                                            <option value="greaterthan">Greater Than</option>
-                                            <option value="lessthan" selected>Less Than</option>
-                                            <option value="equal">Equal</option>
-                                        </select>
-                                    </div>
-                                    <div class="form-group">
-                                        <label class="checkbox-group">
-                                            <input type="checkbox" id="weather-threshold-sky_quality-safe-when-true">
-                                            <span>Safe when TRUE</span>
-                                        </label>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
-
-                        <!-- Sky Temperature Threshold -->
-                        <div class="threshold-section">
-                            <label class="checkbox-group">
-                                <input type="checkbox" id="weather-threshold-sky_temperature-enabled" onchange="toggleThresholdFields('sky_temperature')">
-                                <span>Sky Temperature Threshold</span>
-                            </label>
-                            <div id="weather-threshold-sky_temperature-fields" class="threshold-fields" style="display: none;">
-                                <div class="form-row">
-                                    <div class="form-group">
-                                        <label>Threshold (°C)</label>
-                                        <input type="number" step="0.1" id="weather-threshold-sky_temperature" value="-15">
-                                    </div>
-                                    <div class="form-group">
-                                        <label>Operator</label>
-                                        <select id="weather-threshold-sky_temperature-operator">
-                                            <option value="greaterthan" selected>Greater Than</option>
-                                            <option value="lessthan">Less Than</option>
-                                            <option value="equal">Equal</option>
-                                        </select>
-                                    </div>
-                                    <div class="form-group">
-                                        <label class="checkbox-group">
-                                            <input type="checkbox" id="weather-threshold-sky_temperature-safe-when-true">
-                                            <span>Safe when TRUE</span>
-                                        </label>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
-
-                        <!-- Cloud Cover Threshold -->
-                        <div class="threshold-section">
-                            <label class="checkbox-group">
-                                <input type="checkbox" id="weather-threshold-cloud_cover-enabled" onchange="toggleThresholdFields('cloud_cover')">
-                                <span>Cloud Cover Threshold</span>
-                            </label>
-                            <div id="weather-threshold-cloud_cover-fields" class="threshold-fields" style="display: none;">
-                                <div class="form-row">
-                                    <div class="form-group">
-                                        <label>Threshold (%)</label>
-                                        <input type="number" step="0.1" id="weather-threshold-cloud_cover" value="50">
-                                    </div>
-                                    <div class="form-group">
-                                        <label>Operator</label>
-                                        <select id="weather-threshold-cloud_cover-operator">
-                                            <option value="greaterthan" selected>Greater Than</option>
-                                            <option value="lessthan">Less Than</option>
-                                            <option value="equal">Equal</option>
-                                        </select>
-                                    </div>
-                                    <div class="form-group">
-                                        <label class="checkbox-group">
-                                            <input type="checkbox" id="weather-threshold-cloud_cover-safe-when-true">
-                                            <span>Safe when TRUE</span>
-                                        </label>
-                                    </div>
-                                </div>
+                            <div class="form-group">
+                                <label class="switch-label">
+                                    <input type="checkbox" id="weather-threshold-humidity-safe-when-true">
+                                    <span class="slider"></span>
+                                    <span>When true:</span>
+                                    <span class="state" data-on="Safe" data-off="UNSAFE"></span>
+                                </label>
                             </div>
                         </div>
                     </div>
+                </div>
 
-                    <button class="btn btn-success" onclick="saveWeatherDevice()">Save</button>
-                    <button class="btn btn-secondary" onclick="cancelWeatherDevice()">Cancel</button>
+                <!-- Wind Speed Threshold -->
+                <div class="threshold-section">
+                    <label class="switch-label">
+                        <input type="checkbox" id="weather-threshold-wind_speed-enabled" onchange="toggleThresholdFields('wind_speed')">
+                        <span class="slider"></span>
+                        <span>Wind Speed Threshold:</span>
+                        <span class="state"></span>
+                    </label>
+                    <div id="weather-threshold-wind_speed-fields" class="threshold-fields" style="display: none;">
+                        <div class="form-row">
+                            <div class="form-group">
+                                <label for="weather-threshold-wind_speed">Threshold (m/s)</label>
+                                <input type="number" step="0.1" id="weather-threshold-wind_speed" value="15">
+                            </div>
+                            <div class="form-group">
+                                <label for="weather-threshold-wind_speed-operator">Operator</label>
+                                <select id="weather-threshold-wind_speed-operator">
+                                    <option value="greaterthan" selected>Greater Than</option>
+                                    <option value="lessthan">Less Than</option>
+                                    <option value="equal">Equal</option>
+                                </select>
+                            </div>
+                            <div class="form-group">
+                                <label class="switch-label">
+                                    <input type="checkbox" id="weather-threshold-wind_speed-safe-when-true">
+                                    <span class="slider"></span>
+                                    <span>When true:</span>
+                                    <span class="state" data-on="Safe" data-off="UNSAFE"></span>
+                                </label>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Wind Gust Threshold -->
+                <div class="threshold-section">
+                    <label class="switch-label">
+                        <input type="checkbox" id="weather-threshold-wind_gust-enabled" onchange="toggleThresholdFields('wind_gust')">
+                        <span class="slider"></span>
+                        <span>Wind Gust Threshold:</span>
+                        <span class="state"></span>
+                    </label>
+                    <div id="weather-threshold-wind_gust-fields" class="threshold-fields" style="display: none;">
+                        <div class="form-row">
+                            <div class="form-group">
+                                <label for="weather-threshold-wind_gust">Threshold (m/s)</label>
+                                <input type="number" step="0.1" id="weather-threshold-wind_gust" value="20">
+                            </div>
+                            <div class="form-group">
+                                <label for="weather-threshold-wind_gust-operator">Operator</label>
+                                <select id="weather-threshold-wind_gust-operator">
+                                    <option value="greaterthan" selected>Greater Than</option>
+                                    <option value="lessthan">Less Than</option>
+                                    <option value="equal">Equal</option>
+                                </select>
+                            </div>
+                            <div class="form-group">
+                                <label class="switch-label">
+                                    <input type="checkbox" id="weather-threshold-wind_gust-safe-when-true">
+                                    <span class="slider"></span>
+                                    <span>When true:</span>
+                                    <span class="state" data-on="Safe" data-off="UNSAFE"></span>
+                                </label>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Rain Rate Threshold -->
+                <div class="threshold-section">
+                    <label class="switch-label">
+                        <input type="checkbox" id="weather-threshold-rain_rate-enabled" onchange="toggleThresholdFields('rain_rate')">
+                        <span class="slider"></span>
+                        <span>Rain Rate Threshold:</span>
+                        <span class="state"></span>
+                    </label>
+                    <div id="weather-threshold-rain_rate-fields" class="threshold-fields" style="display: none;">
+                        <div class="form-row">
+                            <div class="form-group">
+                                <label for="weather-threshold-rain_rate">Threshold (mm/hr)</label>
+                                <input type="number" step="0.1" id="weather-threshold-rain_rate" value="0.1">
+                            </div>
+                            <div class="form-group">
+                                <label for="weather-threshold-rain_rate-operator">Operator</label>
+                                <select id="weather-threshold-rain_rate-operator">
+                                    <option value="greaterthan" selected>Greater Than</option>
+                                    <option value="lessthan">Less Than</option>
+                                    <option value="equal">Equal</option>
+                                </select>
+                            </div>
+                            <div class="form-group">
+                                <label class="switch-label">
+                                    <input type="checkbox" id="weather-threshold-rain_rate-safe-when-true">
+                                    <span class="slider"></span>
+                                    <span>When true:</span>
+                                    <span class="state" data-on="Safe" data-off="UNSAFE"></span>
+                                </label>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Sky Brightness Threshold -->
+                <div class="threshold-section">
+                    <label class="switch-label">
+                        <input type="checkbox" id="weather-threshold-sky_brightness-enabled" onchange="toggleThresholdFields('sky_brightness')">
+                        <span class="slider"></span>
+                        <span>Sky Brightness Threshold:</span>
+                        <span class="state"></span>
+                    </label>
+                    <div id="weather-threshold-sky_brightness-fields" class="threshold-fields" style="display: none;">
+                        <div class="form-row">
+                            <div class="form-group">
+                                <label for="weather-threshold-sky_brightness">Threshold (lux)</label>
+                                <input type="number" step="0.1" id="weather-threshold-sky_brightness" value="10">
+                            </div>
+                            <div class="form-group">
+                                <label for="weather-threshold-sky_brightness-operator">Operator</label>
+                                <select id="weather-threshold-sky_brightness-operator">
+                                    <option value="greaterthan" selected>Greater Than</option>
+                                    <option value="lessthan">Less Than</option>
+                                    <option value="equal">Equal</option>
+                                </select>
+                            </div>
+                            <div class="form-group">
+                                <label class="switch-label">
+                                    <input type="checkbox" id="weather-threshold-sky_brightness-safe-when-true">
+                                    <span class="slider"></span>
+                                    <span>When true:</span>
+                                    <span class="state" data-on="Safe" data-off="UNSAFE"></span>
+                                </label>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Sky Quality Threshold -->
+                <div class="threshold-section">
+                    <label class="switch-label">
+                        <input type="checkbox" id="weather-threshold-sky_quality-enabled" onchange="toggleThresholdFields('sky_quality')">
+                        <span class="slider"></span>
+                        <span>Sky Quality Threshold:</span>
+                        <span class="state"></span>
+                    </label>
+                    <div id="weather-threshold-sky_quality-fields" class="threshold-fields" style="display: none;">
+                        <div class="form-row">
+                            <div class="form-group">
+                                <label for="weather-threshold-sky_quality">Threshold (mag/arcsec&sup2;)</label>
+                                <input type="number" step="0.1" id="weather-threshold-sky_quality" value="18">
+                            </div>
+                            <div class="form-group">
+                                <label for="weather-threshold-sky_quality-operator">Operator</label>
+                                <select id="weather-threshold-sky_quality-operator">
+                                    <option value="greaterthan">Greater Than</option>
+                                    <option value="lessthan" selected>Less Than</option>
+                                    <option value="equal">Equal</option>
+                                </select>
+                            </div>
+                            <div class="form-group">
+                                <label class="switch-label">
+                                    <input type="checkbox" id="weather-threshold-sky_quality-safe-when-true">
+                                    <span class="slider"></span>
+                                    <span>When true:</span>
+                                    <span class="state" data-on="Safe" data-off="UNSAFE"></span>
+                                </label>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Sky Temperature Threshold -->
+                <div class="threshold-section">
+                    <label class="switch-label">
+                        <input type="checkbox" id="weather-threshold-sky_temperature-enabled" onchange="toggleThresholdFields('sky_temperature')">
+                        <span class="slider"></span>
+                        <span>Sky Temperature Threshold:</span>
+                        <span class="state"></span>
+                    </label>
+                    <div id="weather-threshold-sky_temperature-fields" class="threshold-fields" style="display: none;">
+                        <div class="form-row">
+                            <div class="form-group">
+                                <label for="weather-threshold-sky_temperature">Threshold (&deg;C)</label>
+                                <input type="number" step="0.1" id="weather-threshold-sky_temperature" value="-15">
+                            </div>
+                            <div class="form-group">
+                                <label for="weather-threshold-sky_temperature-operator">Operator</label>
+                                <select id="weather-threshold-sky_temperature-operator">
+                                    <option value="greaterthan" selected>Greater Than</option>
+                                    <option value="lessthan">Less Than</option>
+                                    <option value="equal">Equal</option>
+                                </select>
+                            </div>
+                            <div class="form-group">
+                                <label class="switch-label">
+                                    <input type="checkbox" id="weather-threshold-sky_temperature-safe-when-true">
+                                    <span class="slider"></span>
+                                    <span>When true:</span>
+                                    <span class="state" data-on="Safe" data-off="UNSAFE"></span>
+                                </label>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Cloud Cover Threshold -->
+                <div class="threshold-section">
+                    <label class="switch-label">
+                        <input type="checkbox" id="weather-threshold-cloud_cover-enabled" onchange="toggleThresholdFields('cloud_cover')">
+                        <span class="slider"></span>
+                        <span>Cloud Cover Threshold:</span>
+                        <span class="state"></span>
+                    </label>
+                    <div id="weather-threshold-cloud_cover-fields" class="threshold-fields" style="display: none;">
+                        <div class="form-row">
+                            <div class="form-group">
+                                <label for="weather-threshold-cloud_cover">Threshold (%)</label>
+                                <input type="number" step="0.1" id="weather-threshold-cloud_cover" value="50">
+                            </div>
+                            <div class="form-group">
+                                <label for="weather-threshold-cloud_cover-operator">Operator</label>
+                                <select id="weather-threshold-cloud_cover-operator">
+                                    <option value="greaterthan" selected>Greater Than</option>
+                                    <option value="lessthan">Less Than</option>
+                                    <option value="equal">Equal</option>
+                                </select>
+                            </div>
+                            <div class="form-group">
+                                <label class="switch-label">
+                                    <input type="checkbox" id="weather-threshold-cloud_cover-safe-when-true">
+                                    <span class="slider"></span>
+                                    <span>When true:</span>
+                                    <span class="state" data-on="Safe" data-off="UNSAFE"></span>
+                                </label>
+                            </div>
+                        </div>
+                    </div>
                 </div>
             </div>
 
-            <!-- Monitor Groups Tab -->
-            <div id="tab-monitor-groups" class="tab-content">
-                <div class="section">
-                    <h2>Monitor Groups</h2>
-                    <p style="color: #666; margin-bottom: 15px;">
-                        Group monitors together with configurable safety logic. Use ANY, ALL, or MIN_OF logic to control when a group reports unsafe.
-                        For example, with ALL logic, the group only reports unsafe when ALL members are unsafe.
-                    </p>
-                    <button class="btn btn-primary" onclick="showAddMonitorGroup()">Add Monitor Group</button>
-                    <div id="monitor-groups-list" class="list-container"></div>
-                </div>
-
-                <div id="monitor-group-form" class="section" style="display: none;">
-                    <h2 id="monitor-group-form-title">Add Monitor Group</h2>
-                    <div class="form-row">
-                        <div class="form-group">
-                            <label>Group ID *</label>
-                            <input type="text" id="group-id" placeholder="e.g., cloud-sensors">
-                            <div class="info-text">Unique identifier for this group</div>
-                        </div>
-                        <div class="form-group">
-                            <label>Group Name *</label>
-                            <input type="text" id="group-name" placeholder="e.g., Cloud Sensors">
-                            <div class="info-text">Display name for this group</div>
-                        </div>
-                    </div>
-                    <div class="form-group">
-                        <label>Description</label>
-                        <input type="text" id="group-description" placeholder="e.g., Both cloud sensors must agree before reporting unsafe">
-                    </div>
-                    <div class="form-row">
-                        <div class="form-group">
-                            <label>Logic *</label>
-                            <select id="group-logic" onchange="toggleGroupLogicOptions()">
-                                <option value="any">ANY - Unsafe if ANY member is unsafe (default)</option>
-                                <option value="all">ALL - Unsafe only if ALL members are unsafe</option>
-                                <option value="min_of">MIN OF - Unsafe if at least N members are unsafe</option>
-                            </select>
-                        </div>
-                        <div class="form-group" id="group-min-count-group" style="display: none;">
-                            <label>Minimum Count *</label>
-                            <input type="number" id="group-min-count" value="2" min="1">
-                            <div class="info-text">Number of members that must be unsafe</div>
-                        </div>
-                    </div>
-                    <div class="form-group">
-                        <label>Member Monitors *</label>
-                        <div id="group-members-container" class="sources-container">
-                            <!-- Checkboxes will be populated dynamically -->
-                        </div>
-                        <div class="info-text">Select monitors to include in this group</div>
-                    </div>
-                    <div class="form-group">
-                        <label>
-                            <input type="checkbox" id="group-enabled" checked>
-                            Enabled
-                        </label>
-                    </div>
-                    <button class="btn btn-success" onclick="saveMonitorGroup()">Save</button>
-                    <button class="btn btn-secondary" onclick="cancelMonitorGroup()">Cancel</button>
-                </div>
-            </div>
-
-            <!-- Discovery Tab -->
-            <div id="tab-discovery" class="tab-content">
-                <div class="section">
-                    <h2>Alpaca Device Discovery</h2>
-                    <p style="color: #666; margin-bottom: 15px;">
-                        Scan your network to find ASCOM Alpaca devices that can be added as monitors.
-                    </p>
-                    <div class="form-row">
-                        <div class="form-group">
-                            <button class="btn btn-primary" onclick="scanForDevices()">Scan Network</button>
-                            <span id="discovery-status" style="margin-left: 10px; color: #666;"></span>
-                        </div>
-                    </div>
-                    <div id="discovered-devices-list" class="list-container">
-                        <p style="text-align: center; color: #999;">Click "Scan Network" to discover Alpaca devices</p>
-                    </div>
-                </div>
-
-                <div class="section">
-                    <h2>Probe Specific Host</h2>
-                    <p style="color: #666; margin-bottom: 15px;">
-                        Manually probe a specific host and port for an Alpaca server.
-                    </p>
-                    <div class="form-row">
-                        <div class="form-group">
-                            <label>Host *</label>
-                            <input type="text" id="probe-host" placeholder="e.g., 192.168.1.100">
-                        </div>
-                        <div class="form-group">
-                            <label>Port *</label>
-                            <input type="number" id="probe-port" value="11111">
-                        </div>
-                        <div class="form-group" style="display: flex; align-items: flex-end;">
-                            <button class="btn btn-primary" onclick="probeHost()">Probe</button>
-                        </div>
-                    </div>
-                    <div id="probe-result" style="margin-top: 15px;"></div>
-                </div>
-            </div>
-
-            <!-- Settings Tab -->
-            <div id="tab-settings" class="tab-content">
-                <div class="section">
-                    <h2>General Settings</h2>
-                    <div class="form-group">
-                        <label>Device Name</label>
-                        <input type="text" id="device-name" placeholder="LLAMA Safety Monitor">
-                    </div>
-                    <div class="form-group">
-                        <label>Location</label>
-                        <input type="text" id="device-location" placeholder="e.g., Observatory Dome 1">
-                        <div class="info-text">Location shown in Alpaca device description</div>
-                    </div>
-                    <div class="form-group">
-                        <label>Server Port</label>
-                        <input type="number" id="server-port" value="8080">
-                        <div class="info-text">Port requires application restart to take effect</div>
-                    </div>
-                    <button class="btn btn-success" onclick="saveSettings()">Save Settings</button>
-                </div>
-
-                <div class="section">
-                    <h2>ASCOM Switch Device</h2>
-                    <div class="info-text" style="margin-bottom: 15px;">
-                        The Switch device exposes monitors with "Expose as ASCOM Switch" enabled as read-only boolean switches.
-                        This allows automation software like NINA to read individual monitor states independently of the overall safety status.
-                    </div>
-                    <div class="form-group">
-                        <label class="checkbox-group">
-                            <input type="checkbox" id="switch-device-enabled" checked>
-                            <span>Enable Switch Device</span>
-                        </label>
-                        <div class="info-text">When enabled, the ASCOM Switch device is available for discovery</div>
-                    </div>
-                    <div class="form-group">
-                        <label>Switch Device Name</label>
-                        <input type="text" id="switch-device-name" placeholder="LLAMA Switch Device">
-                    </div>
-                    <div class="form-group">
-                        <label>Switch Device Description</label>
-                        <input type="text" id="switch-device-description" placeholder="Exposes monitor conditions as read-only switches">
-                    </div>
-                    <div class="form-group">
-                        <label class="checkbox-group">
-                            <input type="checkbox" id="switch-device-auto-connect" checked>
-                            <span>Auto-Connect on Startup</span>
-                        </label>
-                        <div class="info-text">If checked, device will start in connected state</div>
-                    </div>
-                    <button class="btn btn-success" onclick="saveSwitchDeviceSettings()">Save Switch Settings</button>
-                </div>
-
-                <div class="section">
-                    <h2>ROR Safety Broadcast (UDP)</h2>
-                    <div class="info-text" style="margin-bottom: 15px;">
-                        Broadcasts the overall safe/unsafe state (the same value as the SafetyMonitor's IsSafe, regardless of
-                        whether a client is connected) as a SafetySensor packet, so the roll-off roof controller can use it.
-                        Sent immediately on every state change and repeated at the interval. Changes apply immediately.
-                    </div>
-                    <div class="form-group">
-                        <label class="checkbox-group">
-                            <input type="checkbox" id="safety-broadcast-enabled">
-                            <span>Enable Safety Broadcast</span>
-                        </label>
-                    </div>
-                    <div class="form-group">
-                        <label>Sensor Name</label>
-                        <input type="text" id="safety-broadcast-name" placeholder="Llama-Watch">
-                        <div class="info-text">Shown in the ROR controller's setup page</div>
-                    </div>
-                    <div class="form-group">
-                        <label>Broadcast Address</label>
-                        <input type="text" id="safety-broadcast-address" placeholder="255.255.255.255">
-                        <div class="info-text">e.g. 192.168.2.255 for the 192.168.2.0/24 network</div>
-                    </div>
-                    <div class="form-group">
-                        <label>Port</label>
-                        <input type="number" id="safety-broadcast-port" min="1" max="65535" placeholder="23435">
-                    </div>
-                    <div class="form-group">
-                        <label>Interval (seconds)</label>
-                        <input type="number" id="safety-broadcast-interval" min="1" max="60" placeholder="30">
-                        <div class="info-text">1&ndash;60 s. The controller treats a sensor as offline (unsafe) after 90 s without a packet</div>
-                    </div>
-                    <div class="form-group">
-                        <label>Network Interface (local IP)</label>
-                        <input type="text" id="safety-broadcast-interface" placeholder="0.0.0.0">
-                        <div class="info-text">IP address of the interface to send from; 0.0.0.0 lets the system choose</div>
-                    </div>
-                    <button class="btn btn-success" onclick="saveSafetyBroadcastSettings()">Save Broadcast Settings</button>
-                </div>
-
-                <div class="section">
-                    <h2>Debug Logging</h2>
-                    <div class="form-group">
-                        <label class="checkbox-group">
-                            <input type="checkbox" id="logging-enabled" onchange="toggleLogging(this.checked)">
-                            <span>Enable Debug Logging</span>
-                        </label>
-                        <div class="info-text">Log monitor state changes and periodic status to file. Logs rotate daily at 4 PM and are kept for 7 days.</div>
-                    </div>
-                    <div id="logging-controls" style="margin-top: 15px;">
-                        <button class="btn btn-primary" onclick="downloadCurrentLog()">Download Current Log</button>
-                        <div id="log-files-list" style="margin-top: 15px;"></div>
-                    </div>
-                </div>
-
-                <div class="section">
-                    <h2>Actions</h2>
-                    <button class="btn btn-primary" onclick="refreshStatus()">Refresh Status</button>
-                    <p class="info-text" style="margin-top: 15px;">
-                        Monitors automatically reload when you save changes. Only restart if you change the server port.
-                    </p>
-                </div>
+            <div class="button-row">
+                <button class="tbtn primary" onclick="saveWeatherDevice()">Save</button>
+                <button class="tbtn" onclick="cancelWeatherDevice()">Cancel</button>
             </div>
         </div>
     </div>
+
+    </div>
+
+    <!-- ===== Settings page ===== -->
+    <div id="page-settings" class="page-content">
+    <div class="tabs">
+        <button data-tab="general" onclick="switchTab('general')">General</button>
+        <button data-tab="monitor-groups" onclick="switchTab('monitor-groups')">Safety Groups</button>
+        <button data-tab="switches" onclick="switchTab('switches')">ASCOM Switches</button>
+        <button data-tab="broadcast" onclick="switchTab('broadcast')">UDP Broadcast</button>
+    </div>
+
+    <!-- General: device, logging -->
+    <div id="tab-general" class="tab-content">
+        <div class="card" id="settings-general">
+            <h2>General Settings</h2>
+            <div class="form-group">
+                <label for="device-name">Device Name</label>
+                <input type="text" id="device-name" placeholder="LLAMA Safety Monitor">
+            </div>
+            <div class="form-group">
+                <label for="device-location">Location</label>
+                <input type="text" id="device-location" placeholder="e.g., Observatory Dome 1">
+                <span class="info-text">Location shown in the Alpaca device description</span>
+            </div>
+            <div class="form-group">
+                <label for="server-port">Server Port</label>
+                <input type="number" id="server-port" value="8080">
+                <span class="info-text">A port change takes effect after the application restarts</span>
+            </div>
+            <div class="button-row">
+                <button class="tbtn primary" onclick="saveSettings()">Save Settings</button>
+            </div>
+        </div>
+
+        <div class="card">
+            <h2>Debug Logging</h2>
+            <div class="form-group">
+                <label class="switch-label">
+                    <input type="checkbox" id="logging-enabled" onchange="toggleLogging(this.checked)">
+                    <span class="slider"></span>
+                    <span>Debug Logging:</span>
+                    <span class="state"></span>
+                </label>
+                <span class="info-text">Logs monitor state changes and periodic status to file. Logs rotate daily at 4 PM and are kept for 7 days. Applies immediately.</span>
+            </div>
+            <div id="logging-controls">
+                <div class="button-row" style="margin-top: 0">
+                    <button class="tbtn" onclick="downloadCurrentLog()">Download Current Log</button>
+                </div>
+                <div id="log-files-list" class="table-wrap" style="margin-top: 14px;"></div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Safety Groups -->
+    <div id="tab-monitor-groups" class="tab-content">
+        <div class="card">
+            <div class="card-head">
+                <h2>Safety Groups</h2>
+                <button class="tbtn primary" onclick="showAddMonitorGroup()">Add Safety Group</button>
+            </div>
+            <p class="info-text card-intro">
+                Group monitors together with their own safety logic: ANY, ALL or MIN OF.
+                For example, with ALL the group only reports unsafe when every member is unsafe.
+            </p>
+            <div id="monitor-groups-list" class="table-wrap"></div>
+        </div>
+
+        <div id="monitor-group-form" class="card form-card" style="display: none;">
+            <h2 id="monitor-group-form-title">Add Safety Group</h2>
+            <div class="form-row">
+                <div class="form-group">
+                    <label for="group-id">Group ID *</label>
+                    <input type="text" id="group-id" placeholder="e.g., cloud-sensors">
+                    <span class="info-text">Unique identifier for this group</span>
+                </div>
+                <div class="form-group">
+                    <label for="group-name">Group Name *</label>
+                    <input type="text" id="group-name" placeholder="e.g., Cloud Sensors">
+                    <span class="info-text">Display name for this group</span>
+                </div>
+            </div>
+            <div class="form-group">
+                <label for="group-description">Description</label>
+                <input type="text" id="group-description" placeholder="e.g., Both cloud sensors must agree before reporting unsafe">
+            </div>
+            <div class="form-row">
+                <div class="form-group">
+                    <label for="group-logic">Logic *</label>
+                    <select id="group-logic" onchange="toggleGroupLogicOptions()">
+                        <option value="any">ANY - Unsafe if ANY member is unsafe (default)</option>
+                        <option value="all">ALL - Unsafe only if ALL members are unsafe</option>
+                        <option value="min_of">MIN OF - Unsafe if at least N members are unsafe</option>
+                    </select>
+                </div>
+                <div class="form-group" id="group-min-count-group" style="display: none;">
+                    <label for="group-min-count">Minimum Count *</label>
+                    <input type="number" id="group-min-count" value="2" min="1">
+                    <span class="info-text">Number of members that must be unsafe</span>
+                </div>
+            </div>
+            <div class="form-group">
+                <label>Member Monitors *</label>
+                <div id="group-members-container" class="check-list"></div>
+            </div>
+            <div class="form-group">
+                <label class="switch-label">
+                    <input type="checkbox" id="group-enabled" checked>
+                    <span class="slider"></span>
+                    <span>Group:</span>
+                    <span class="state"></span>
+                </label>
+            </div>
+            <div class="button-row">
+                <button class="tbtn primary" onclick="saveMonitorGroup()">Save</button>
+                <button class="tbtn" onclick="cancelMonitorGroup()">Cancel</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- ASCOM Switches: device settings, then switches -->
+    <div id="tab-switches" class="tab-content">
+        <div class="card" id="settings-switch-device">
+            <h2>ASCOM Switch Device</h2>
+            <p class="info-text card-intro">
+                The Switch device serves the switches below as read-only boolean switches, so automation software
+                like NINA can read them. Switches don't affect overall safety: use Safety Groups for that.
+            </p>
+            <div class="form-group">
+                <label class="switch-label">
+                    <input type="checkbox" id="switch-device-enabled" checked>
+                    <span class="slider"></span>
+                    <span>Switch Device:</span>
+                    <span class="state"></span>
+                </label>
+                <span class="info-text">When disabled, the Switch device isn't offered for discovery.</span>
+            </div>
+            <div class="form-group">
+                <label for="switch-device-name">Switch Device Name</label>
+                <input type="text" id="switch-device-name" placeholder="LLAMA Switch Device">
+            </div>
+            <div class="form-group">
+                <label for="switch-device-description">Switch Device Description</label>
+                <input type="text" id="switch-device-description" placeholder="Exposes monitor conditions as read-only switches">
+            </div>
+            <div class="form-group">
+                <label class="switch-label">
+                    <input type="checkbox" id="switch-device-auto-connect" checked>
+                    <span class="slider"></span>
+                    <span>Auto-Connect on Startup:</span>
+                    <span class="state"></span>
+                </label>
+                <span class="info-text">When disabled, an ASCOM client must connect the device before reading it.</span>
+            </div>
+            <div class="button-row">
+                <button class="tbtn primary" onclick="saveSwitchDeviceSettings()">Save Switch Settings</button>
+            </div>
+        </div>
+
+        <div class="card">
+            <div class="card-head">
+                <h2>Switches</h2>
+                <button class="tbtn primary" onclick="showAddSwitch()">Add Switch</button>
+            </div>
+            <p class="info-text card-intro">
+                Switches combine several monitors into one ASCOM switch with ANY (OR), ALL (AND) or N-out-of-M logic.
+            </p>
+            <div id="switches-list" class="table-wrap"></div>
+        </div>
+
+        <div id="switch-form" class="card form-card" style="display: none;">
+            <h2 id="switch-form-title">Add Switch</h2>
+            <div class="form-row">
+                <div class="form-group">
+                    <label for="switch-id">Switch ID *</label>
+                    <input type="text" id="switch-id" placeholder="e.g., is-cloudy">
+                    <span class="info-text">Unique identifier for this switch</span>
+                </div>
+                <div class="form-group">
+                    <label for="switch-name">Switch Name *</label>
+                    <input type="text" id="switch-name" placeholder="e.g., Is Cloudy">
+                    <span class="info-text">Display name shown in ASCOM clients</span>
+                </div>
+            </div>
+            <div class="form-group">
+                <label for="switch-description">Description</label>
+                <input type="text" id="switch-description" placeholder="e.g., Cloud detection from multiple sensors">
+            </div>
+            <div class="form-row">
+                <div class="form-group">
+                    <label for="switch-logic">Logic *</label>
+                    <select id="switch-logic">
+                        <option value="any">ANY - Triggered if ANY source is triggered (OR)</option>
+                        <option value="all">ALL - Triggered only if ALL sources are triggered (AND)</option>
+                        <option value="min_of">MIN OF - Triggered if at least N sources are triggered</option>
+                    </select>
+                </div>
+                <div class="form-group" id="switch-min-count-group" style="display: none;">
+                    <label for="switch-min-count">Minimum Count *</label>
+                    <input type="number" id="switch-min-count" value="2" min="1">
+                    <span class="info-text">Number of sources that must be triggered</span>
+                </div>
+            </div>
+            <div class="form-group">
+                <label>Source Monitors *</label>
+                <div id="switch-sources-container" class="check-list"></div>
+            </div>
+            <div class="form-row">
+                <div class="form-group">
+                    <label for="switch-timeout">Timeout (seconds) *</label>
+                    <input type="number" id="switch-timeout" value="300" min="1">
+                    <span class="info-text">Sources without data within this time count as triggered</span>
+                </div>
+                <div class="form-group">
+                    <label for="switch-hold-time">Hold Time (seconds)</label>
+                    <input type="number" id="switch-hold-time" value="0" min="0">
+                    <span class="info-text">How long a state must last before the switch changes (prevents flapping)</span>
+                </div>
+            </div>
+            <div class="form-group">
+                <label class="switch-label">
+                    <input type="checkbox" id="switch-enabled" checked>
+                    <span class="slider"></span>
+                    <span>Switch:</span>
+                    <span class="state"></span>
+                </label>
+            </div>
+            <div class="button-row">
+                <button class="tbtn primary" onclick="saveSwitch()">Save</button>
+                <button class="tbtn" onclick="cancelSwitch()">Cancel</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- UDP Broadcast -->
+    <div id="tab-broadcast" class="tab-content">
+        <div class="card" id="settings-broadcast">
+            <h2>Safety Broadcast (UDP)</h2>
+            <p class="info-text card-intro">
+                Broadcasts the overall safe/unsafe state (the same value as the SafetyMonitor's IsSafe, regardless of
+                whether a client is connected) as a SafetySensor packet that other devices on the network, such as a roof or dome controller, can listen for.
+                Sent immediately on every state change and repeated at the interval. Changes apply immediately.
+            </p>
+            <div class="form-group">
+                <label class="switch-label">
+                    <input type="checkbox" id="safety-broadcast-enabled">
+                    <span class="slider"></span>
+                    <span>Safety Broadcast:</span>
+                    <span class="state"></span>
+                </label>
+            </div>
+            <div class="form-row">
+                <div class="form-group">
+                    <label for="safety-broadcast-name">Sensor Name</label>
+                    <input type="text" id="safety-broadcast-name" placeholder="Llama-Watch">
+                    <span class="info-text">How this sensor is identified to devices that receive the broadcast</span>
+                </div>
+                <div class="form-group">
+                    <label for="safety-broadcast-address">Broadcast Address</label>
+                    <input type="text" id="safety-broadcast-address" placeholder="255.255.255.255">
+                    <span class="info-text">e.g. 192.168.2.255 for the 192.168.2.0/24 network</span>
+                </div>
+            </div>
+            <div class="form-row">
+                <div class="form-group">
+                    <label for="safety-broadcast-port">Port</label>
+                    <input type="number" id="safety-broadcast-port" min="1" max="65535" placeholder="23435">
+                </div>
+                <div class="form-group">
+                    <label for="safety-broadcast-interval">Interval (seconds)</label>
+                    <input type="number" id="safety-broadcast-interval" min="1" max="60" placeholder="30">
+                    <span class="info-text">1&ndash;60 s. Receivers may treat the sensor as offline if packets stop, so keep this well under their timeout</span>
+                </div>
+            </div>
+            <div class="form-group">
+                <label for="safety-broadcast-interface">Network Interface (local IP)</label>
+                <input type="text" id="safety-broadcast-interface" placeholder="0.0.0.0">
+                <span class="info-text">IP address of the interface to send from; 0.0.0.0 lets the system choose</span>
+            </div>
+            <div class="button-row">
+                <button class="tbtn primary" onclick="saveSafetyBroadcastSettings()">Save Broadcast Settings</button>
+            </div>
+        </div>
+
+    </div>
+
+    </div>
+
+</div>
+
+    <!-- Shown when leaving a tab with unsaved edits (see guardNavigation in app.js) -->
+    <dialog id="unsaved-dialog" class="confirm">
+        <h2>Unsaved changes</h2>
+        <p id="unsaved-dialog-text"></p>
+        <div class="button-row">
+            <button class="tbtn primary" data-choice="save">Save</button>
+            <button class="tbtn" data-choice="discard">Discard</button>
+            <button class="tbtn" data-choice="stay">Keep Editing</button>
+        </div>
+    </dialog>
 
     <script src="js/starfield.js"></script>
     <script src="js/app.js"></script>

@@ -339,6 +339,28 @@ Static files in `static/`:
 - `css/` - Stylesheets
 - `js/` - JavaScript application
 
+**Styling** follows the shared observatory UI style guide (`../cloudroll/WEB_UI_STYLE_GUIDE.md`, same palette as
+CloudRoll, the ROR controller and SkyConditions): navy cards, a live status bar under the nav, 12 px status dots
+(green safe, red unsafe, red blinking error, orange pending, grey not seen / off), blue buttons with red only for
+Delete, and `Label: Enabled/Disabled` toggles. The starfield background is Llama Watch's own addition.
+- Use the classes in `styles.css` (`.card`, `.tbtn`, `.status-indicator`, `.switch-label`, `.stat-grid`, tables), not inline styles or new colours
+- Render helpers in `app.js` (`stateHtml`, `safeHtml`, `agoText`, `monitorStateHtml`, `emptyHtml`) keep labels and dot colours the same everywhere
+- Toggles are `<label class="switch-label"><input type="checkbox"><span class="slider"></span><span>Label:</span><span class="state"></span></label>`;
+  the state word comes from CSS (`data-on` / `data-off` override Enabled / Disabled), so it follows the checkbox however it is set
+- `refreshStatus()` is the page's only status poll (5 s): it fetches `/api/status`, `/api/groups/status` and `/api/weather/status`
+  and renders the status bar and the Status tab. `/api/status` also returns the `version` shown under the title
+- Navigation: three pages (`PAGES` in `app.js`): **Status**, **Data Sources** (sub-tabs MQTT, Alpaca, Weather) and
+  **Settings** (General, Safety Groups, ASCOM Switches, UDP Broadcast). Markup is `#page-<page>` containing `.tabs` and
+  `#tab-<tab>`; `switchTab(name)` takes a page or a tab, the URL hash holds the tab, and each page remembers its last tab.
+  Run code when a tab is shown with `tabShownHooks['<tab>'] = fn` (the Weather tab loads its devices this way)
+- Unsaved changes: forms listed in `FORMS` (edit forms and the always-open settings cards) count as changed when their
+  field values differ from a snapshot taken when the user first touches the form (`isFormDirty`), so clicking around
+  or typing and undoing doesn't count; leaving the tab asks Save / Discard / Keep Editing (`guardNavigation`), and untouched edit forms are closed.
+  Open and close edit forms with `showForm(id)` / `hideForm(id)`; save functions must return their promise (the dialog
+  waits for it); call `markFormDirty(id)` for edits made without an input event (e.g. reordering source chips)
+- Safety Groups change how monitors count toward `IsSafe`; ASCOM Switches don't affect safety and are only served on
+  the Switch device. Both use the same ANY / ALL / MIN OF logic
+
 **Key API endpoints:**
 - `GET /config` - Retrieve current configuration
 - `POST /config` - Update configuration (does not reload monitors)
