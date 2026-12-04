@@ -353,6 +353,8 @@ Delete, and `Label: Enabled/Disabled` toggles. The starfield background is Llama
   the state word comes from CSS (`data-on` / `data-off` override Enabled / Disabled), so it follows the checkbox however it is set
 - `refreshStatus()` is the page's only status poll (5 s): it fetches `/api/status`, `/api/groups/status` and `/api/weather/status`
   and renders the status bar and the Status tab. `/api/status` also returns the `version` shown under the title
+- Actions on the Status page (Run / Safety toggles, Connect) go through `changeThenRefresh(fn)`: polls that overlap a
+  change aren't drawn (their data may predate it and would flip a toggle back), and a fresh poll runs when it finishes
 - Navigation: three pages (`PAGES` in `app.js`): **Status**, **Data Sources** (sub-tabs MQTT, Alpaca, Weather) and
   **Settings** (General, Safety Groups, ASCOM Switches, UDP Broadcast). Markup is `#page-<page>` containing `.tabs` and
   `#tab-<tab>`; `switchTab(name)` takes a page or a tab, the URL hash holds the tab, and each page remembers its last tab.
