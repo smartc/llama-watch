@@ -5,8 +5,9 @@ use tokio::sync::RwLock;
 use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};
 
-use crate::config::models::{AppConfig, ThresholdConfig, WeatherSafetyThresholds};
-use super::observation::Readings;
+use crate::alpaca::models::MonitorComment;
+use crate::config::models::{AppConfig, ComparisonOperator, MonitorStatus, ThresholdConfig, WeatherSafetyThresholds};
+use super::observation::{Readings, WeatherProperty};
 use super::observing_conditions::{WeatherDataAccessor, WeatherDeviceKind};
 
 #[derive(Debug, Clone)]
@@ -16,9 +17,58 @@ pub struct WeatherMonitorStatus {
     pub error: Option<String>,
     pub enabled: bool,
     pub measurements: HashMap<String, MeasurementStatus>,
+    /// Why each failing threshold is unsafe, from the last check
+    pub unsafe_reasons: Vec<UnsafeReason>,
     // Hold time management
     pub pending_is_safe: Option<bool>,
     pub pending_since: Option<DateTime<Utc>>,
+}
+
+impl WeatherMonitorStatus {
+    /// As a `MonitorStatus` row for the debug log. Weather monitors have one
+    /// committed state per device, so the row is per device; unsafe thresholds
+    /// are listed in `error` when there is no other error to show.
+    pub fn to_monitor_status(&self, device_number: u32) -> MonitorStatus {
+        let error = self.error.clone().or_else(|| {
+            let mut unsafe_properties: Vec<&str> = self.measurements.iter()
+                .filter(|(_, m)| !m.is_safe)
+                .map(|(name, _)| name.as_str())
+                .collect();
+            unsafe_properties.sort_unstable();
+            (!unsafe_properties.is_empty()).then(|| format!("unsafe: {}", unsafe_properties.join(", ")))
+        });
+        MonitorStatus {
+            id: format!("weather-{}", device_number),
+            name: if device_number == 0 {
+                "Weather device 0 (aggregate)".to_string()
+            } else {
+                format!("Weather device {}", device_number)
+            },
+            monitor_type: "WEATHER".to_string(),
+            is_safe: self.is_safe,
+            current_value: None,
+            threshold: 0.0,
+            last_update: self.last_update,
+            error,
+            raw_payload: None,
+            enabled: self.enabled,
+            hold_time_seconds: 0,
+            pending_is_safe: self.pending_is_safe,
+            pending_since: self.pending_since,
+            include_in_safety: true,
+        }
+    }
+}
+
+/// A threshold that failed its last check
+#[derive(Debug, Clone, PartialEq)]
+pub struct UnsafeReason {
+    /// Measurement label, e.g. "Wind Gust"
+    pub measurement: String,
+    /// e.g. "12.4 m/s, safe when < 10" or "No data"
+    pub reason: String,
+    pub value: Option<f64>,
+    pub threshold: f64,
 }
 
 #[derive(Debug, Clone)]
@@ -34,6 +84,7 @@ pub struct Evaluation {
     /// All thresholds are within their safe range
     pub all_safe: bool,
     pub measurements: HashMap<String, MeasurementStatus>,
+    pub unsafe_reasons: Vec<UnsafeReason>,
     /// Missing or timed-out data. Makes the monitor UNSAFE immediately,
     /// bypassing the hold time.
     pub problem: Option<String>,
@@ -48,6 +99,7 @@ pub fn evaluate(thresholds: &WeatherSafetyThresholds, readings: &Readings, now: 
         return Evaluation {
             all_safe: false,
             measurements: HashMap::new(),
+            unsafe_reasons: Vec::new(),
             problem: Some("No weather data received yet".to_string()),
             latest_update,
         };
@@ -56,11 +108,18 @@ pub fn evaluate(thresholds: &WeatherSafetyThresholds, readings: &Readings, now: 
     let mut measurements = HashMap::new();
     let mut all_safe = true;
     let mut problems = Vec::new();
+    let mut unsafe_reasons = Vec::new();
 
     for (property, threshold) in thresholds.configured() {
         let Some(reading) = readings.get(&property) else {
             all_safe = false;
             problems.push(format!("No {} data", property.label()));
+            unsafe_reasons.push(UnsafeReason {
+                measurement: property.label().to_string(),
+                reason: "No data".to_string(),
+                value: None,
+                threshold: threshold.threshold,
+            });
             continue;
         };
 
@@ -75,6 +134,19 @@ pub fn evaluate(thresholds: &WeatherSafetyThresholds, readings: &Readings, now: 
 
         let is_safe = !timed_out && check_threshold(reading.value, threshold);
         all_safe = all_safe && is_safe;
+        if !is_safe {
+            let reason = if timed_out {
+                format!("No data for {} s (timeout {} s)", age, timeout)
+            } else {
+                format!("{}, safe when {}", format_value(property, reading.value), safe_condition(threshold))
+            };
+            unsafe_reasons.push(UnsafeReason {
+                measurement: property.label().to_string(),
+                reason,
+                value: Some(reading.value),
+                threshold: threshold.threshold,
+            });
+        }
         measurements.insert(property.label().to_string(), MeasurementStatus {
             threshold: threshold.threshold,
             is_safe,
@@ -85,6 +157,7 @@ pub fn evaluate(thresholds: &WeatherSafetyThresholds, readings: &Readings, now: 
     Evaluation {
         all_safe,
         measurements,
+        unsafe_reasons,
         problem: (!problems.is_empty()).then(|| problems.join("; ")),
         latest_update,
     }
@@ -113,6 +186,7 @@ impl WeatherMonitor {
             error: None,
             enabled: true,
             measurements: HashMap::new(),
+            unsafe_reasons: Vec::new(),
             pending_is_safe: None,
             pending_since: None,
         };
@@ -153,6 +227,7 @@ impl WeatherMonitor {
 
         let mut status = self.status.write().await;
         status.measurements = evaluation.measurements;
+        status.unsafe_reasons = evaluation.unsafe_reasons;
         if evaluation.latest_update.is_some() {
             status.last_update = evaluation.latest_update;
         }
@@ -219,6 +294,61 @@ impl WeatherMonitor {
     }
 }
 
+/// "12.4 m/s", "95.0%", "-4.6°C"
+fn format_value(property: WeatherProperty, value: f64) -> String {
+    let unit = property.unit();
+    if unit.is_empty() || unit == "%" || unit.starts_with('°') {
+        format!("{:.1}{}", value, unit)
+    } else {
+        format!("{:.1} {}", value, unit)
+    }
+}
+
+/// The safe range a threshold describes, e.g. "< 10" or "≤ 0"
+fn safe_condition(threshold: &ThresholdConfig) -> String {
+    let symbol = match (&threshold.operator, threshold.safe_when_true) {
+        (ComparisonOperator::GreaterThan, true) => ">",
+        (ComparisonOperator::GreaterThan, false) => "≤",
+        (ComparisonOperator::LessThan, true) => "<",
+        (ComparisonOperator::LessThan, false) => "≥",
+        (ComparisonOperator::Equal, true) => "=",
+        (ComparisonOperator::Equal, false) => "≠",
+    };
+    format!("{} {}", symbol, threshold.threshold)
+}
+
+/// `UnsafeMonitors` entries for a weather monitor whose committed state is UNSAFE:
+/// one per failing threshold, else the data problem, else (when the data is safe
+/// again but the hold time hasn't passed) the hold.
+fn monitor_comments(
+    status: &WeatherMonitorStatus,
+    device_name: Option<&str>,
+    hold_time_seconds: u64,
+    now: DateTime<Utc>,
+) -> Vec<MonitorComment> {
+    let monitor_name = |measurement: &str| match device_name {
+        Some(device) => format!("{} ({})", measurement, device),
+        None => measurement.to_string(),
+    };
+    if !status.unsafe_reasons.is_empty() {
+        return status.unsafe_reasons.iter().map(|r| MonitorComment {
+            monitor: monitor_name(&r.measurement),
+            reason: r.reason.clone(),
+            value: r.value,
+            threshold: r.threshold,
+        }).collect();
+    }
+    let reason = if let Some(error) = &status.error {
+        error.clone()
+    } else if let (Some(true), Some(since)) = (status.pending_is_safe, status.pending_since) {
+        let elapsed = (now - since).num_seconds().max(0);
+        format!("Safe again, waiting for the {} s hold time ({} s so far)", hold_time_seconds, elapsed)
+    } else {
+        "Unsafe condition".to_string()
+    };
+    vec![MonitorComment { monitor: monitor_name("Weather"), reason, value: None, threshold: 0.0 }]
+}
+
 fn check_threshold(value: f64, threshold: &ThresholdConfig) -> bool {
     let comparison_result = threshold.operator.compare(value, threshold.threshold);
     if threshold.safe_when_true {
@@ -279,6 +409,29 @@ impl WeatherMonitorManager {
         statuses
     }
 
+    /// `UnsafeMonitors` entries for every weather monitor that is currently UNSAFE,
+    /// in device-number order. Measurements from the aggregate are named on their own
+    /// ("Wind Gust"); those from a source carry its name ("Wind Gust (Tempest)").
+    pub async fn safety_comments(&self) -> Vec<MonitorComment> {
+        let now = Utc::now();
+        let mut numbers: Vec<u32> = self.monitors.keys().copied().collect();
+        numbers.sort_unstable();
+        let mut comments = Vec::new();
+        for number in numbers {
+            let monitor = &self.monitors[&number];
+            let status = monitor.status.read().await;
+            if !status.enabled || status.is_safe {
+                continue;
+            }
+            let device_name = match monitor.kind {
+                WeatherDeviceKind::Aggregate => None,
+                WeatherDeviceKind::Source(_) => Some(monitor.name.as_str()),
+            };
+            comments.extend(monitor_comments(&status, device_name, monitor.thresholds.hold_time_seconds, now));
+        }
+        comments
+    }
+
     /// Check if all enabled weather monitors are safe
     pub async fn are_all_safe(&self) -> bool {
         for monitor in self.monitors.values() {
@@ -320,6 +473,33 @@ mod tests {
     use crate::config::models::ComparisonOperator;
     use crate::weather::observation::{Reading, WeatherProperty};
     use chrono::Duration;
+
+    #[test]
+    fn monitor_status_lists_unsafe_thresholds() {
+        let measurement = |is_safe| MeasurementStatus { threshold: 0.0, is_safe, timeout_seconds: None };
+        let mut status = WeatherMonitorStatus {
+            is_safe: false,
+            last_update: None,
+            error: None,
+            enabled: true,
+            measurements: HashMap::from([
+                ("rain_rate".to_string(), measurement(false)),
+                ("humidity".to_string(), measurement(false)),
+                ("temperature".to_string(), measurement(true)),
+            ]),
+            unsafe_reasons: Vec::new(),
+            pending_is_safe: None,
+            pending_since: None,
+        };
+        let row = status.to_monitor_status(0);
+        assert_eq!(row.id, "weather-0");
+        assert!(!row.is_safe);
+        assert_eq!(row.error.as_deref(), Some("unsafe: humidity, rain_rate"));
+
+        // A data problem takes precedence
+        status.error = Some("No data for temperature".to_string());
+        assert_eq!(status.to_monitor_status(0).error.as_deref(), Some("No data for temperature"));
+    }
 
     fn rain_threshold(timeout: Option<i64>) -> WeatherSafetyThresholds {
         WeatherSafetyThresholds {
@@ -378,5 +558,90 @@ mod tests {
         // Negative timeout ignores data age
         let old = readings(WeatherProperty::RainRate, 0.0, 10_000, now);
         assert!(evaluate(&rain_threshold(Some(-1)), &old, now).all_safe);
+    }
+
+    fn status_with(reasons: Vec<UnsafeReason>, error: Option<&str>) -> WeatherMonitorStatus {
+        WeatherMonitorStatus {
+            is_safe: false,
+            last_update: None,
+            error: error.map(str::to_string),
+            enabled: true,
+            measurements: HashMap::new(),
+            unsafe_reasons: reasons,
+            pending_is_safe: None,
+            pending_since: None,
+        }
+    }
+
+    #[test]
+    fn unsafe_reasons_explain_each_failing_threshold() {
+        let now = Utc::now();
+        let wet = evaluate(&rain_threshold(None), &readings(WeatherProperty::RainRate, 1.25, 5, now), now);
+        assert_eq!(wet.unsafe_reasons, vec![UnsafeReason {
+            measurement: "Rain Rate".to_string(),
+            reason: format!("{}, safe when ≤ 0", format_value(WeatherProperty::RainRate, 1.25)),
+            value: Some(1.25),
+            threshold: 0.0,
+        }]);
+
+        let dry = evaluate(&rain_threshold(None), &readings(WeatherProperty::RainRate, 0.0, 5, now), now);
+        assert!(dry.unsafe_reasons.is_empty());
+
+        let missing = evaluate(&rain_threshold(None), &readings(WeatherProperty::WindSpeed, 1.0, 5, now), now);
+        assert_eq!(missing.unsafe_reasons[0].reason, "No data");
+        assert_eq!(missing.unsafe_reasons[0].value, None);
+
+        let stale = evaluate(&rain_threshold(Some(120)), &readings(WeatherProperty::RainRate, 0.0, 200, now), now);
+        assert_eq!(stale.unsafe_reasons[0].reason, "No data for 200 s (timeout 120 s)");
+    }
+
+    #[test]
+    fn formats_values_and_conditions() {
+        assert_eq!(format_value(WeatherProperty::Humidity, 95.04), "95.0%");
+        assert_eq!(format_value(WeatherProperty::Temperature, -4.62), "-4.6°C");
+        let gust = ThresholdConfig {
+            threshold: 10.0,
+            operator: ComparisonOperator::LessThan,
+            safe_when_true: true,
+            timeout_seconds: None,
+        };
+        assert_eq!(safe_condition(&gust), "< 10");
+    }
+
+    #[test]
+    fn comments_name_the_measurement_and_source() {
+        let now = Utc::now();
+        let reason = UnsafeReason {
+            measurement: "Wind Gust".to_string(),
+            reason: "12.4 m/s, safe when < 10".to_string(),
+            value: Some(12.4),
+            threshold: 10.0,
+        };
+        let status = status_with(vec![reason], None);
+
+        let aggregate = monitor_comments(&status, None, 60, now);
+        assert_eq!(aggregate.len(), 1);
+        assert_eq!(aggregate[0].monitor, "Wind Gust");
+        assert_eq!(aggregate[0].reason, "12.4 m/s, safe when < 10");
+        assert_eq!(aggregate[0].value, Some(12.4));
+        assert_eq!(aggregate[0].threshold, 10.0);
+
+        let source = monitor_comments(&status, Some("Tempest"), 60, now);
+        assert_eq!(source[0].monitor, "Wind Gust (Tempest)");
+    }
+
+    #[test]
+    fn comments_fall_back_to_the_problem_or_the_hold() {
+        let now = Utc::now();
+        let no_data = monitor_comments(&status_with(vec![], Some("No weather data received yet")), None, 60, now);
+        assert_eq!(no_data[0].monitor, "Weather");
+        assert_eq!(no_data[0].reason, "No weather data received yet");
+
+        // Safe again but still UNSAFE until the hold time passes
+        let mut holding = status_with(vec![], None);
+        holding.pending_is_safe = Some(true);
+        holding.pending_since = Some(now - Duration::seconds(20));
+        let held = monitor_comments(&holding, None, 60, now);
+        assert_eq!(held[0].reason, "Safe again, waiting for the 60 s hold time (20 s so far)");
     }
 }

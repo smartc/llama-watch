@@ -10,7 +10,7 @@ use tokio::sync::RwLock;
 use tokio_util::io::ReaderStream;
 
 use crate::{
-    alpaca::safety_monitor::SafetyMonitor,
+    alpaca::safety_monitor::{overall_is_safe, SafetyMonitor},
     config::{models::AppConfig, save_config},
     logging::{DebugLogger, LogFileInfo},
     monitors::MonitorState,
@@ -88,8 +88,7 @@ pub async fn get_status(
     let config = state.config.read().await;
 
     let mut statuses = monitor_state.get_all_statuses();
-    let weather_safe = state.weather.monitors.read().await.are_all_safe().await;
-    let is_safe = monitor_state.is_safe() && weather_safe;
+    let is_safe = overall_is_safe(&monitor_state, &state.weather.monitors).await;
 
     // Get ASCOM connected status
     let is_connected = state.safety_monitor.is_connected(&state.monitor_state).await;
@@ -157,6 +156,7 @@ pub async fn get_status(
     };
 
     Json(serde_json::json!({
+        "version": env!("CARGO_PKG_VERSION"),
         "is_safe": is_safe,
         "is_connected": is_connected,
         "monitors": statuses,

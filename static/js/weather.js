@@ -50,13 +50,20 @@ async function loadWeatherDevices() {
     }
 }
 
-function weatherSourceName(deviceNumber) {
-    const device = weatherDevices.find(d => d.device_number === deviceNumber);
-    return device ? `${device.name} (#${deviceNumber})` : `#${deviceNumber}`;
-}
-
-function describeSourceOrder(order) {
-    return order.length ? order.map(n => escapeHtml(weatherSourceName(n))).join(' → ') : 'None';
+// One source-order table row: measurement, then the sources in rank order
+function sourceOrderRowHtml(label, order, columns, note) {
+    const cells = [];
+    for (let i = 0; i < columns; i++) {
+        const n = order[i];
+        if (n === undefined) {
+            cells.push('<td></td>');
+            continue;
+        }
+        const device = weatherDevices.find(d => d.device_number === n);
+        const name = device ? escapeHtml(device.name) : `Source ${n}`;
+        cells.push(`<td class="nowrap"><span class="rank">${i + 1}</span>${name} <span class="muted">#${n}</span></td>`);
+    }
+    return `<tr><td class="measure">${label}${note ? `<span class="sub">${note}</span>` : ''}</td>${cells.join('')}</tr>`;
 }
 
 function renderWeatherAggregateSummary() {
@@ -64,84 +71,109 @@ function renderWeatherAggregateSummary() {
     if (!container || !weatherAggregate) return;
 
     const agg = weatherAggregate;
+    const safety = agg.safety_thresholds && agg.safety_thresholds.enabled ? agg.safety_thresholds : null;
+
+    let state;
+    if (!agg.exposed) {
+        state = stateHtml('gray', 'Inactive');
+    } else {
+        state = agg.connected ? stateHtml('green', 'Connected') : stateHtml('orange', 'Disconnected');
+    }
+
+    const tiles = [
+        ['Device', `${escapeHtml(agg.name)} <span class="muted">#0</span>`],
+        ['State', state],
+        ['Auto-Connect', agg.auto_connect ? 'Enabled' : 'Disabled'],
+        ['Stale After', `${agg.stale_after_seconds} s`],
+        ['Return After', `${agg.return_after_seconds} s`],
+        ['Safety Monitoring', safety ? 'Enabled' : stateHtml('gray', 'Disabled')]
+    ];
+
+    // Source order: the default, then each measurement with its own order
     const defaultOrder = agg.source_priority.length
-        ? describeSourceOrder(agg.source_priority)
-        : 'All enabled sources by device number';
+        ? agg.source_priority
+        : weatherDevices.filter(d => d.enabled).map(d => d.device_number).sort((a, b) => a - b);
     const overrides = WEATHER_PROPERTIES
         .filter(([key]) => agg.property_sources[key] && agg.property_sources[key].length)
-        .map(([key, label]) => `<div>${label}: ${describeSourceOrder(agg.property_sources[key])}</div>`)
-        .join('');
-    const safetyEnabled = agg.safety_thresholds && agg.safety_thresholds.enabled;
+        .map(([key, label]) => [label, agg.property_sources[key]]);
+    const columns = Math.max(defaultOrder.length, ...overrides.map(([, order]) => order.length), 1);
+    const ordinals = ['1st', '2nd', '3rd'];
+    const head = '<tr><th>Measurement</th>' +
+        Array.from({ length: columns }, (_, i) => `<th>${ordinals[i] || `${i + 1}th`}</th>`).join('') + '</tr>';
+    const orderRows = sourceOrderRowHtml('All measurements', defaultOrder, columns,
+        agg.source_priority.length ? 'default order' : 'default: enabled sources by device number') +
+        overrides.map(([label, order]) => sourceOrderRowHtml(label, order, columns)).join('');
+
+    // Safety thresholds that are configured
+    let thresholdsHtml = '';
+    if (safety) {
+        const rows = WEATHER_THRESHOLDS.filter(key => safety[key]).map(key => {
+            const t = safety[key];
+            return `<tr><td>${weatherPropertyLabel(key)}</td>` +
+                `<td class="nowrap">${getOperatorSymbol(t.operator)} ${t.threshold}</td>` +
+                `<td>${t.safe_when_true ? 'Safe' : 'UNSAFE'}</td></tr>`;
+        }).join('');
+        thresholdsHtml = `<h3>Safety Thresholds</h3>
+            <p class="muted block-note">Timeout ${safety.timeout_seconds} s &middot; hold time ${safety.hold_time_seconds} s</p>` +
+            (rows
+                ? `<table><tr><th>Measurement</th><th>Condition</th><th>When true</th></tr>${rows}</table>`
+                : emptyHtml('No thresholds configured'));
+    }
 
     container.innerHTML = `
-        <div class="list-item">
-            <div class="list-item-header">
-                <div>
-                    <span class="list-item-title">${escapeHtml(agg.name)}</span>
-                    <span class="badge badge-info">Device 0</span>
-                    ${agg.exposed ? '<span class="badge badge-success">Active</span>' : '<span class="badge badge-secondary">Inactive</span>'}
-                    ${agg.connected ? '<span class="badge badge-info">Connected</span>' : ''}
-                    ${safetyEnabled ? '<span class="badge badge-warning">Safety</span>' : ''}
-                </div>
-                <div class="list-item-actions">
-                    <button class="btn btn-sm btn-primary" onclick="editWeatherAggregate()">Edit</button>
-                </div>
-            </div>
-            <div class="list-item-details">
-                ${agg.exposed ? '' : '<div>Becomes active when at least one source is enabled.</div>'}
-                <div><strong>Description:</strong> ${escapeHtml(agg.description)}</div>
-                <div><strong>Source priority:</strong> ${defaultOrder}</div>
-                ${overrides ? `<div><strong>Per-measurement overrides:</strong>${overrides}</div>` : ''}
-                <div><strong>Stale after:</strong> ${agg.stale_after_seconds}s · <strong>Return after:</strong> ${agg.return_after_seconds}s</div>
-                <div><strong>Auto-Connect:</strong> ${agg.auto_connect ? 'Yes' : 'No'}</div>
-            </div>
+        ${agg.description ? `<p class="muted block-note">${escapeHtml(agg.description)}</p>` : ''}
+        <div class="kv-grid">
+            ${tiles.map(([label, value]) => `<div class="kv"><div class="kv-label">${label}</div><div class="kv-value">${value}</div></div>`).join('')}
         </div>
+        ${agg.exposed ? '' : '<p class="muted block-note">The aggregate device becomes active when at least one source is enabled.</p>'}
+        <h3>Source Order</h3>
+        <p class="muted block-note">Each measurement comes from the first source in its row with fresh data.
+            Measurements not listed follow the default order, limited to the sources that provide them.</p>
+        <div class="table-wrap"><table class="wide order-table">${head}${orderRows}</table></div>
+        ${thresholdsHtml}
     `;
 }
+
+const WEATHER_SOURCE_LABELS = {
+    tempest: 'Tempest',
+    ecowitt: 'Ecowitt',
+    alpaca: 'Alpaca',
+    weatherunderground: 'Weather Underground'
+};
 
 function renderWeatherDevicesList() {
     const container = document.getElementById('weather-devices-list');
     if (!container) return;
 
     if (weatherDevices.length === 0) {
-        container.innerHTML = '<p class="no-data">No weather sources configured. Click "Add Weather Source" to get started.</p>';
+        container.innerHTML = emptyHtml('No weather sources configured. Click "Add Weather Source" to get started.');
         return;
     }
 
-    container.innerHTML = weatherDevices.map(device => {
-        let exposure = '';
-        if (device.exposed) {
-            exposure = `<span class="badge badge-info">Device ${device.device_number}</span>`;
-        } else if (device.enabled) {
-            exposure = '<span class="badge badge-secondary">Aggregate only</span>';
-        }
-        return `
-        <div class="list-item">
-            <div class="list-item-header">
-                <div>
-                    <span class="list-item-title">${escapeHtml(device.name)}</span>
-                    <span class="badge badge-${device.source_type}">${device.source_type.toUpperCase()}</span>
-                    ${device.enabled ? '<span class="badge badge-success">Enabled</span>' : '<span class="badge badge-secondary">Disabled</span>'}
-                    ${exposure}
-                    ${device.connected ? '<span class="badge badge-info">Connected</span>' : ''}
-                    ${device.safety_enabled ? '<span class="badge badge-warning">Safety</span>' : ''}
-                </div>
-                <div class="list-item-actions">
-                    <button class="btn btn-sm btn-secondary" onclick="toggleWeatherDeviceEnabled(${device.device_number}, ${!device.enabled})">
-                        ${device.enabled ? 'Disable' : 'Enable'}
-                    </button>
-                    <button class="btn btn-sm btn-primary" onclick="editWeatherDevice(${device.device_number})">Edit</button>
-                    <button class="btn btn-sm btn-danger" onclick="deleteWeatherDevice(${device.device_number})">Delete</button>
-                </div>
-            </div>
-            <div class="list-item-details">
-                <div><strong>Device Number:</strong> ${device.device_number}</div>
-                <div><strong>Description:</strong> ${escapeHtml(device.description)}</div>
-                <div><strong>Auto-Connect:</strong> ${device.auto_connect ? 'Yes' : 'No'}</div>
-            </div>
-        </div>
-    `;
-    }).join('');
+    container.innerHTML = '<table class="wide"><tr><th class="num">#</th><th>Source</th><th>Type</th><th>State</th>' +
+        '<th>Served as</th><th>Safety</th><th></th></tr>' +
+        weatherDevices.map(device => {
+            let servedAs = '<span class="muted">&ndash;</span>';
+            if (device.exposed) {
+                servedAs = `Device ${device.device_number}` +
+                    (device.connected ? '' : '<span class="sub">disconnected</span>');
+            } else if (device.enabled) {
+                servedAs = '<span class="muted">Aggregate only</span>';
+            }
+            return `<tr${device.enabled ? '' : ' class="off"'}>
+                <td class="num">${device.device_number}</td>
+                <td>${escapeHtml(device.name)}${device.description ? `<span class="sub">${escapeHtml(device.description)}</span>` : ''}</td>
+                <td class="nowrap">${WEATHER_SOURCE_LABELS[device.source_type] || escapeHtml(device.source_type)}</td>
+                <td class="nowrap">${enabledHtml(device.enabled)}</td>
+                <td class="nowrap">${servedAs}</td>
+                <td class="nowrap">${device.safety_enabled ? 'Enabled' : '<span class="muted">Disabled</span>'}</td>
+                <td class="actions">
+                    <button class="tbtn small" onclick="toggleWeatherDeviceEnabled(${device.device_number}, ${!device.enabled})">${device.enabled ? 'Disable' : 'Enable'}</button>
+                    <button class="tbtn small" onclick="editWeatherDevice(${device.device_number})">Edit</button>
+                    <button class="tbtn small danger" onclick="deleteWeatherDevice(${device.device_number})">Delete</button>
+                </td>
+            </tr>`;
+        }).join('') + '</table>';
 }
 
 function setWeatherFormMode(mode) {
@@ -152,10 +184,11 @@ function setWeatherFormMode(mode) {
     document.getElementById('weather-aggregate-fields').style.display = isSource ? 'none' : 'block';
 }
 
+// Title the open form and hide the overview (the form was opened with showForm)
 function showWeatherForm(title) {
     document.getElementById('weather-device-form-title').textContent = title;
-    document.getElementById('weather-device-form').style.display = 'block';
     document.getElementById('weather-overview').style.display = 'none';
+    document.getElementById('weather-device-form').scrollIntoView({ block: 'start' });
 }
 
 function nextWeatherDeviceNumber() {
@@ -165,6 +198,7 @@ function nextWeatherDeviceNumber() {
 }
 
 function showAddWeatherDevice() {
+    if (!showForm('weather-device-form')) return;
     currentWeatherDevice = null;
     setWeatherFormMode('source');
     document.getElementById('weather-device-number').disabled = false;
@@ -174,6 +208,7 @@ function showAddWeatherDevice() {
 }
 
 async function editWeatherDevice(deviceNumber) {
+    if (!showForm('weather-device-form')) return;
     try {
         const response = await fetch(`/api/weather/devices/${deviceNumber}`);
         if (!response.ok) throw new Error('Failed to load weather device');
@@ -186,11 +221,13 @@ async function editWeatherDevice(deviceNumber) {
         showWeatherForm('Edit Weather Source');
     } catch (error) {
         console.error('Error loading weather device:', error);
+        cancelWeatherDevice();
         showNotification('Error loading weather device: ' + error.message, 'error');
     }
 }
 
 async function editWeatherAggregate() {
+    if (!showForm('weather-device-form')) return;
     try {
         // Refresh so the source list is current
         await loadWeatherDevices();
@@ -213,6 +250,7 @@ async function editWeatherAggregate() {
         showWeatherForm('Edit Aggregate Weather Device');
     } catch (error) {
         console.error('Error loading aggregate weather device:', error);
+        cancelWeatherDevice();
         showNotification('Error loading aggregate weather device: ' + error.message, 'error');
     }
 }
@@ -287,11 +325,13 @@ function sourceRowAction(key, index, action) {
         [row[index], row[target]] = [row[target], row[index]];
     }
     sourceRows[key] = row;
+    markFormDirty('weather-device-form');
     renderSourceRows();
 }
 
 function resetSourceRow(key) {
     delete sourceRows[key];
+    markFormDirty('weather-device-form');
     renderSourceRows();
 }
 
@@ -320,7 +360,7 @@ function sourceRowHtml(key, label) {
     if (inherited) {
         status = '<span class="source-row-note">default order</span>';
     } else if (key !== 'default') {
-        status = `<button type="button" class="btn btn-sm btn-secondary" onclick="resetSourceRow('${key}')">Reset</button>`;
+        status = `<button type="button" class="tbtn small" onclick="resetSourceRow('${key}')">Reset</button>`;
     }
     return `<div class="source-row${inherited ? ' inherited' : ''}">` +
         `<div class="source-row-label">${label}</div>` +
@@ -332,7 +372,7 @@ function sourceRowHtml(key, label) {
 function renderSourceRows() {
     const defaultContainer = document.getElementById('weather-aggregate-order');
     if (sourceRows.default.length === 0) {
-        defaultContainer.innerHTML = '<p class="no-data">No weather sources configured.</p>';
+        defaultContainer.innerHTML = emptyHtml('No weather sources configured.');
         document.getElementById('weather-aggregate-properties').innerHTML = '';
         return;
     }
@@ -486,10 +526,10 @@ function weatherPropertyLabel(key) {
 function renderAlpacaProperties() {
     const container = document.getElementById('weather-device-alpaca-properties');
     if (alpacaProperties.length === 0) {
-        container.innerHTML = '<p class="no-data">No properties selected yet. Click "Detect Properties".</p>';
+        container.innerHTML = emptyHtml('No properties selected yet. Click "Detect Properties".');
         return;
     }
-    container.innerHTML = alpacaProperties.map((p, i) => {
+    container.innerHTML = '<div class="check-list">' + alpacaProperties.map((p, i) => {
         const value = p.value !== undefined ? `<strong>${p.value}</strong>` : '';
         let note = '';
         if (p.description) {
@@ -498,15 +538,15 @@ function renderAlpacaProperties() {
             note = '<em>The device doesn\'t describe this sensor; check the value is real before using it</em>';
         }
         return `
-            <div class="priority-row">
-                <label class="checkbox-group">
+            <div class="property-row">
+                <label>
                     <input type="checkbox" ${p.checked ? 'checked' : ''} onchange="alpacaProperties[${i}].checked = this.checked">
                     <span>${escapeHtml(p.label)}</span>
                 </label>
-                <div style="flex: 3;">${value} <span class="info-text">${note}</span></div>
+                <div>${value}<span class="info-text">${note}</span></div>
             </div>
         `;
-    }).join('');
+    }).join('') + '</div>';
 }
 
 async function detectAlpacaProperties() {
@@ -516,7 +556,7 @@ async function detectAlpacaProperties() {
         return;
     }
     const container = document.getElementById('weather-device-alpaca-properties');
-    container.innerHTML = '<p class="no-data">Reading device...</p>';
+    container.innerHTML = emptyHtml('Reading device...');
     try {
         const response = await fetch('/api/weather/alpaca/detect', {
             method: 'POST',
@@ -540,6 +580,7 @@ async function detectAlpacaProperties() {
             checked: previous.has(p.property) ? previous.get(p.property) : p.description !== null
         }));
         renderAlpacaProperties();
+        markFormDirty('weather-device-form');
 
         const nameInput = document.getElementById('weather-device-name');
         if (!nameInput.value.trim() && detected.name) nameInput.value = detected.name;
@@ -689,7 +730,7 @@ async function saveWeatherDevice() {
 }
 
 function cancelWeatherDevice() {
-    document.getElementById('weather-device-form').style.display = 'none';
+    hideForm('weather-device-form');
     document.getElementById('weather-overview').style.display = 'block';
     currentWeatherDevice = null;
 }
@@ -733,111 +774,105 @@ async function toggleWeatherDeviceEnabled(deviceNumber, enabled) {
     }
 }
 
-// Load weather devices when weather tab is switched to
-const originalSwitchTab = window.switchTab;
-if (originalSwitchTab) {
-    window.switchTab = function(tabName) {
-        originalSwitchTab(tabName);
-        if (tabName === 'weather-devices') {
-            loadWeatherDevices();
-        }
-    };
-}
+// Load weather devices whenever the Weather tab is shown
+tabShownHooks['weather-devices'] = loadWeatherDevices;
 
 // ===== Weather Status Display =====
+// Called by refreshStatus() in app.js, which fetches /api/weather/status with the
+// rest of the page's status.
 
-async function loadWeatherStatus() {
-    try {
-        const response = await fetch('/api/weather/status');
-        if (!response.ok) throw new Error('Failed to load weather status');
+let lastWeatherStatuses = [];
+const WEATHER_VIEW_KEY = 'llamawatch.weatherView';
 
-        const statuses = await response.json();
-        renderWeatherStatus(statuses);
-    } catch (error) {
-        console.error('Error loading weather status:', error);
-    }
+function weatherStatusKey(status) {
+    return status.kind === 'aggregate' ? 'aggregate' : `source-${status.device_number}`;
 }
 
+function selectWeatherStatus(key) {
+    try { localStorage.setItem(WEATHER_VIEW_KEY, key); } catch (e) { /* storage blocked */ }
+    renderWeatherStatus(lastWeatherStatuses);
+}
+
+// With more than one weather device, show one at a time (the aggregate by default)
+// and a row of buttons to pick another.
 function renderWeatherStatus(statuses) {
     const container = document.getElementById('weather-status-list');
     if (!container) return;
+    lastWeatherStatuses = statuses || [];
 
-    if (statuses.length === 0) {
-        container.innerHTML = '<p class="no-data">No weather sources enabled.</p>';
+    if (lastWeatherStatuses.length === 0) {
+        container.innerHTML = emptyHtml('No weather sources enabled.');
+        return;
+    }
+    if (lastWeatherStatuses.length === 1) {
+        container.innerHTML = weatherStatusBlockHtml(lastWeatherStatuses[0]);
         return;
     }
 
-    // Define consistent measurement order - keys must match backend
-    const measurementOrder = WEATHER_PROPERTIES.map(([, label]) => label);
+    let key = null;
+    try { key = localStorage.getItem(WEATHER_VIEW_KEY); } catch (e) { /* storage blocked */ }
+    const shown = lastWeatherStatuses.find(st => weatherStatusKey(st) === key) ||
+        lastWeatherStatuses.find(st => st.kind === 'aggregate') || lastWeatherStatuses[0];
 
-    container.innerHTML = statuses.map(status => {
-        const statusClass = status.is_safe ? 'safe' : 'unsafe';
-        const statusText = status.is_safe ? 'SAFE' : 'UNSAFE';
-        const lastUpdate = status.last_update
-            ? new Date(status.last_update).toLocaleString()
-            : 'Never';
-        const isAggregate = status.kind === 'aggregate';
-        let deviceLabel;
-        if (isAggregate) {
-            deviceLabel = 'Device 0 · Aggregate';
-        } else if (status.exposed) {
-            deviceLabel = 'Device ' + status.device_number;
-        } else {
-            deviceLabel = 'Source ' + status.device_number + ' · aggregate only';
-        }
-
-        let measurementsHtml = '';
-        // Sort measurements by the defined order
-        const sortedMeasurements = measurementOrder
-            .map(key => status.measurements[key])
-            .filter(m => m !== undefined);
-
-        if (sortedMeasurements.length > 0) {
-            measurementsHtml = '<div class="measurements-grid">' +
-                sortedMeasurements.map(m => {
-                    const mClass = m.is_monitored ? (m.is_safe ? 'safe' : 'unsafe') : '';
-                    const thresholdHtml = m.is_monitored
-                        ? '<span class="measurement-threshold">Threshold: ' + m.threshold.toFixed(1) + '</span>'
-                        : '';
-                    const sourceHtml = isAggregate && m.source_name
-                        ? '<span class="measurement-threshold">via ' + escapeHtml(m.source_name) + '</span>'
-                        : '';
-                    return '<div class="measurement ' + mClass + '">' +
-                        '<span class="measurement-name">' + m.name + '</span>' +
-                        '<span class="measurement-value">' + m.value.toFixed(1) + '</span>' +
-                        thresholdHtml +
-                        sourceHtml +
-                        '</div>';
-                }).join('') +
-                '</div>';
-        }
-
-        const safetyBadge = status.safety_monitored
-            ? '<span class="badge badge-' + statusClass + '">' + statusText + '</span>'
-            : '';
-
-        return '<div class="monitor-card ' + (status.safety_monitored ? statusClass : '') + '">' +
-            '<div class="monitor-header">' +
-                '<div>' +
-                    '<span class="monitor-name">' + escapeHtml(status.name) + '</span>' +
-                    safetyBadge +
-                '</div>' +
-                '<div class="monitor-info">' +
-                    '<span>' + deviceLabel + '</span>' +
-                    '<span>Updated: ' + lastUpdate + '</span>' +
-                '</div>' +
-            '</div>' +
-            (status.error ? '<div class="monitor-error">' + escapeHtml(status.error) + '</div>' : '') +
-            measurementsHtml +
-            '</div>';
+    const buttons = lastWeatherStatuses.map(st => {
+        const k = weatherStatusKey(st);
+        const marker = st.safety_monitored && st.last_update ? dot(st.is_safe ? 'green' : 'red') : '';
+        const label = st.kind === 'aggregate' ? 'Aggregate' : escapeHtml(st.name);
+        return `<button class="tbtn small${st === shown ? ' act' : ''}" onclick="selectWeatherStatus('${k}')">${marker}${label}</button>`;
     }).join('');
+
+    container.innerHTML = `<div class="choice-row">${buttons}</div>` + weatherStatusBlockHtml(shown);
 }
 
-// Update status refresh to include weather status
-const originalRefreshStatus = window.refreshStatus;
-if (originalRefreshStatus) {
-    window.refreshStatus = async function() {
-        await originalRefreshStatus();
-        await loadWeatherStatus();
-    };
+function weatherStatusBlockHtml(status) {
+    // Consistent measurement order - keys must match backend
+    const measurementOrder = WEATHER_PROPERTIES.map(([, label]) => label);
+
+    const isAggregate = status.kind === 'aggregate';
+    let deviceLabel;
+    if (isAggregate) {
+        deviceLabel = 'Device 0 &middot; Aggregate';
+    } else if (status.exposed) {
+        deviceLabel = 'Device ' + status.device_number;
+    } else {
+        deviceLabel = 'Source ' + status.device_number + ' &middot; aggregate only';
+    }
+
+    let stateText;
+    if (!status.last_update) {
+        stateText = stateHtml('gray', 'Not seen');
+    } else if (status.safety_monitored) {
+        stateText = status.is_safe ? stateHtml('green', 'Safe') : stateHtml('red', 'UNSAFE', !!status.error);
+    } else {
+        stateText = '<span class="muted">Not monitored</span>';
+    }
+
+    const measurements = measurementOrder
+        .map(key => status.measurements[key])
+        .filter(m => m !== undefined);
+
+    const boxes = measurements.map(m => {
+        // "Temperature (°C)" -> label "Temperature", unit "°C"
+        const match = m.name.match(/^(.*?)\s*\(([^)]*)\)\s*$/);
+        const label = match ? match[1] : m.name;
+        const unit = match ? match[2] : '';
+        const notes = [];
+        if (m.is_monitored) notes.push('Threshold ' + m.threshold.toFixed(1));
+        if (isAggregate && m.source_name) notes.push('via ' + escapeHtml(m.source_name));
+        return '<div class="stat-box">' +
+            '<div class="stat-label">' + (m.is_monitored ? dot(m.is_safe ? 'green' : 'red') : '') + escapeHtml(label) + '</div>' +
+            '<div class="stat-value">' + m.value.toFixed(1) + (unit ? ' <span class="muted">' + escapeHtml(unit) + '</span>' : '') + '</div>' +
+            (notes.length ? '<div class="stat-note">' + notes.join(' &middot; ') + '</div>' : '') +
+            '</div>';
+    }).join('');
+
+    return '<div class="weather-block">' +
+        '<div class="block-head">' +
+            '<strong>' + escapeHtml(status.name) + '</strong>' +
+            '<span>' + stateText + '</span>' +
+            '<span class="muted">' + deviceLabel + ' &middot; updated ' + agoHtml(status.last_update) + '</span>' +
+        '</div>' +
+        (status.error ? '<p class="err block-note">' + escapeHtml(status.error) + '</p>' : '') +
+        (boxes ? '<div class="stat-grid">' + boxes + '</div>' : emptyHtml('No readings yet')) +
+        '</div>';
 }

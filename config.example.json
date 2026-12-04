@@ -226,6 +226,14 @@
     "description": "Exposes monitor conditions as read-only switches for automation",
     "auto_connect": true
   },
+  "safety_broadcast": {
+    "enabled": true,
+    "port": 23435,
+    "interval_seconds": 30,
+    "broadcast_address": "192.168.2.255",
+    "interface": "0.0.0.0",
+    "name": "Llama-Watch"
+  },
   "server_port": 8080,
   "server_interface": "127.0.0.1",
   "tempest_udp_port": 50222,

@@ -119,6 +119,87 @@ impl Default for SwitchDeviceConfig {
     }
 }
 
+/// UDP broadcast of the overall safe/unsafe state as a `SafetySensor` packet,
+/// for the ROR controller
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SafetyBroadcastConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_safety_broadcast_port")]
+    pub port: u16,
+    #[serde(default = "default_safety_broadcast_interval")]
+    pub interval_seconds: u64, // Resend period; state changes are sent immediately
+    #[serde(default = "default_safety_broadcast_address")]
+    pub broadcast_address: String, // e.g. "192.168.2.255"
+    #[serde(default = "default_safety_broadcast_interface")]
+    pub interface: String, // Local IP address to send from ("0.0.0.0" = any)
+    #[serde(default = "default_safety_broadcast_name")]
+    pub name: String, // Shown in the ROR controller UI
+}
+
+/// The ROR controller marks a sensor offline after 90 s without a packet
+pub const SAFETY_BROADCAST_MAX_INTERVAL: u64 = 60;
+
+fn default_safety_broadcast_port() -> u16 {
+    23435
+}
+
+fn default_safety_broadcast_interval() -> u64 {
+    30
+}
+
+fn default_safety_broadcast_address() -> String {
+    "255.255.255.255".to_string()
+}
+
+fn default_safety_broadcast_interface() -> String {
+    "0.0.0.0".to_string()
+}
+
+fn default_safety_broadcast_name() -> String {
+    "Llama-Watch".to_string()
+}
+
+impl Default for SafetyBroadcastConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            port: default_safety_broadcast_port(),
+            interval_seconds: default_safety_broadcast_interval(),
+            broadcast_address: default_safety_broadcast_address(),
+            interface: default_safety_broadcast_interface(),
+            name: default_safety_broadcast_name(),
+        }
+    }
+}
+
+impl SafetyBroadcastConfig {
+    pub fn validate(&self) -> anyhow::Result<()> {
+        if self.port == 0 {
+            return Err(anyhow::anyhow!("Safety broadcast port must be between 1 and 65535"));
+        }
+        if self.interval_seconds == 0 || self.interval_seconds > SAFETY_BROADCAST_MAX_INTERVAL {
+            return Err(anyhow::anyhow!(
+                "Safety broadcast interval must be between 1 and {} seconds",
+                SAFETY_BROADCAST_MAX_INTERVAL
+            ));
+        }
+        if self.broadcast_address.trim().parse::<std::net::Ipv4Addr>().is_err() {
+            return Err(anyhow::anyhow!(
+                "Safety broadcast address '{}' is not an IPv4 address",
+                self.broadcast_address
+            ));
+        }
+        if self.interface.trim().parse::<std::net::Ipv4Addr>().is_err() {
+            return Err(anyhow::anyhow!(
+                "Safety broadcast interface '{}' is not an IPv4 address",
+                self.interface
+            ));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct AppConfig {
     #[serde(default)]
@@ -137,6 +218,8 @@ pub struct AppConfig {
     pub switches: HashMap<String, SwitchConfig>, // Explicit switch definitions with aggregation
     #[serde(default)]
     pub switch_device: SwitchDeviceConfig, // ASCOM Switch device configuration
+    #[serde(default)]
+    pub safety_broadcast: SafetyBroadcastConfig, // UDP SafetySensor broadcast for the ROR controller
     #[serde(default)]
     pub server_port: u16,
     #[serde(default = "default_server_interface")]
@@ -168,6 +251,7 @@ impl AppConfig {
             monitor_groups: HashMap::new(),
             switches: HashMap::new(),
             switch_device: SwitchDeviceConfig::default(),
+            safety_broadcast: SafetyBroadcastConfig::default(),
             server_port: 8080,
             server_interface: default_server_interface(),
             tempest_udp_port: default_udp_port(),
@@ -206,6 +290,8 @@ impl AppConfig {
     }
 
     pub fn validate(&self) -> anyhow::Result<()> {
+        self.safety_broadcast.validate()?;
+
         // Validate that all MQTT monitors reference valid servers
         for monitor in self.mqtt_monitors.values() {
             if !self.mqtt_servers.contains_key(&monitor.server_id) {

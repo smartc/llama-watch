@@ -7,7 +7,7 @@ use parking_lot::RwLock as SyncRwLock;
 use std::sync::{atomic::{AtomicU32, Ordering}, Arc};
 use tokio::sync::RwLock;
 
-use super::models::{AlpacaForm, AlpacaResponse, ConnectedRequest, QueryParams, ActionRequest, CommandRequest};
+use super::models::{AlpacaForm, AlpacaResponse, ConnectedRequest, SafetyComments, QueryParams, ActionRequest, CommandRequest};
 use crate::monitors::MonitorState;
 use crate::weather::WeatherMonitorManager;
 
@@ -56,6 +56,17 @@ pub struct AppState {
 
 pub type SharedAppState = Arc<AppState>;
 
+/// Overall safety as reported by `IsSafe` while connected: all monitors safe
+/// (with their hold times and timeouts applied) and all weather thresholds safe.
+/// The UDP safety broadcast uses this too, so NINA and the roof always agree.
+pub async fn overall_is_safe(
+    monitor_state: &MonitorState,
+    weather_monitors: &RwLock<WeatherMonitorManager>,
+) -> bool {
+    let monitors_safe = monitor_state.is_safe();
+    monitors_safe && weather_monitors.read().await.are_all_safe().await
+}
+
 // GET /api/v1/safetymonitor/{device}/issafe
 pub async fn is_safe(
     Path(device): Path<u32>,
@@ -86,18 +97,21 @@ pub async fn is_safe(
     }
 
     let monitor_state = state.monitor_state.read().await;
-    let monitors_safe = monitor_state.is_safe();
-    let weather_safe = state.weather_monitors.read().await.are_all_safe().await;
-    let is_safe = monitors_safe && weather_safe;
+    let is_safe = overall_is_safe(&monitor_state, &state.weather_monitors).await;
 
-    // If unsafe, get the detailed comments and include them in the Comments field
+    // If unsafe, say why in the Comments field: MQTT and Alpaca monitors first,
+    // then each failing weather threshold
     if !is_safe {
-        if let Some(comments) = monitor_state.get_safety_comments() {
+        let mut unsafe_monitors = monitor_state.get_safety_comments()
+            .map(|c| c.unsafe_monitors)
+            .unwrap_or_default();
+        unsafe_monitors.extend(state.weather_monitors.read().await.safety_comments().await);
+        if !unsafe_monitors.is_empty() {
             return Json(AlpacaResponse::success_with_comments(
                 is_safe,
                 params.client_transaction_i_d,
                 server_id,
-                comments,
+                SafetyComments { unsafe_monitors },
             )).into_response();
         }
     }

@@ -34,8 +34,294 @@ function escapeHtml(text) {
     return div.innerHTML;
 }
 
+// ---------------------------------------------------------------------------
+// Shared render helpers (status dots, labels, times). Colour meanings follow
+// the observatory UI style guide: green OK, red bad (blink: needs attention
+// now), orange pending, blue informational, grey unknown / never seen / off.
+// ---------------------------------------------------------------------------
+
+function dot(color, blink = false) {
+    return `<span class="status-indicator ${color}${blink ? ' blink' : ''}"></span>`;
+}
+
+// Dot + label, e.g. stateHtml('green', 'Safe')
+function stateHtml(color, label, blink = false) {
+    return `${dot(color, blink)}${label}`;
+}
+
+function safeHtml(isSafe) {
+    return isSafe ? stateHtml('green', 'Safe') : stateHtml('red', 'UNSAFE');
+}
+
+// "Never" / "12s ago" / "3m ago" / "2h ago" / "4d ago"
+function agoText(timestamp) {
+    if (!timestamp) return 'Never';
+    const s = Math.max(0, Math.round((Date.now() - new Date(timestamp).getTime()) / 1000));
+    if (s < 60) return `${s}s ago`;
+    if (s < 3600) return `${Math.floor(s / 60)}m ago`;
+    if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
+    return `${Math.floor(s / 86400)}d ago`;
+}
+
+function agoHtml(timestamp) {
+    if (!timestamp) return 'Never';
+    return `<span title="${new Date(timestamp).toLocaleString()}">${agoText(timestamp)}</span>`;
+}
+
+function emptyHtml(text) {
+    return `<p class="empty">${text}</p>`;
+}
+
+// A compact on/off toggle for table cells (no state word: the column header names it)
+function miniToggle(checked, onchange, title) {
+    return `<label class="switch-label" title="${title}">` +
+        `<input type="checkbox" ${checked ? 'checked' : ''} onchange="${onchange}">` +
+        `<span class="slider"></span></label>`;
+}
+
+function enabledHtml(enabled) {
+    return enabled ? 'Enabled' : stateHtml('gray', 'Disabled');
+}
+
+// Seconds left in a pending (hold time) change
+function pendingRemaining(pendingSince, holdSeconds) {
+    const elapsed = Math.floor((Date.now() - new Date(pendingSince).getTime()) / 1000);
+    return Math.max(0, holdSeconds - elapsed);
+}
+
+// The status cell of a safety monitor (MQTT or Alpaca)
+function monitorStateHtml(m) {
+    if (!m.enabled) return stateHtml('gray', 'Disabled');
+    if (!m.last_update && m.current_value == null) return stateHtml('gray', 'Not seen');
+    const current = m.is_safe ? 'Safe' : 'UNSAFE';
+    if (m.pending_is_safe != null && m.pending_since) {
+        const next = m.pending_is_safe ? 'Safe' : 'UNSAFE';
+        return stateHtml('orange', `${current} &rarr; ${next}`) +
+            `<span class="sub">in ${pendingRemaining(m.pending_since, m.hold_time_seconds)}s</span>`;
+    }
+    if (m.error) return stateHtml('red', 'UNSAFE', true);
+    return safeHtml(m.is_safe);
+}
+
+// ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// Pages and sub-tabs. The URL hash holds the open sub-tab; each page remembers
+// its last sub-tab in this browser.
+// ---------------------------------------------------------------------------
+
+const PAGES = {
+    status: ['status'],
+    sources: ['mqtt', 'alpaca', 'weather-devices'],
+    settings: ['general', 'monitor-groups', 'switches', 'broadcast']
+};
+// Tab names from before the Data Sources / Settings pages, so old links still work
+const TAB_ALIASES = {
+    'mqtt-servers': 'mqtt', 'mqtt-monitors': 'mqtt', 'alpaca-monitors': 'alpaca', 'discovery': 'alpaca'
+};
+const PAGE_KEY = 'llamawatch.page';
+
+// Called after a sub-tab is shown, e.g. tabShownHooks['weather-devices'] = loadWeatherDevices
+const tabShownHooks = {};
+
+function pageOfTab(tab) {
+    return Object.keys(PAGES).find(page => PAGES[page].includes(tab));
+}
+
+function lastTabOf(page) {
+    let tab = null;
+    try { tab = localStorage.getItem(`llamawatch.tab.${page}`); } catch (e) { /* storage blocked */ }
+    return PAGES[page].includes(tab) ? tab : PAGES[page][0];
+}
+
+function currentTab() {
+    const active = document.querySelector('.page-content.active .tab-content.active');
+    return active ? active.id.substring(4) : null;
+}
+
+// Show a page ('sources') or a sub-tab ('weather-devices'). Asks first if the tab
+// being left has unsaved edits; resolves false if the user stays.
+async function switchTab(name) {
+    name = TAB_ALIASES[name] || name;
+    const page = PAGES[name] ? name : pageOfTab(name);
+    if (!page) return false;
+    const tab = PAGES[name] ? lastTabOf(name) : name;
+
+    const leaving = currentTab();
+    if (leaving && leaving !== tab && !(await guardNavigation(leaving))) return false;
+
+    document.querySelectorAll('#page-nav button[data-page]').forEach(button => {
+        button.classList.toggle('act', button.dataset.page === page);
+    });
+    document.querySelectorAll('.page-content').forEach(content => {
+        content.classList.toggle('active', content.id === `page-${page}`);
+    });
+    const pageEl = document.getElementById(`page-${page}`);
+    pageEl.querySelectorAll('.tabs button[data-tab]').forEach(button => {
+        button.classList.toggle('active', button.dataset.tab === tab);
+    });
+    pageEl.querySelectorAll('.tab-content').forEach(content => {
+        content.classList.toggle('active', content.id === `tab-${tab}`);
+    });
+
+    // Remember (URL hash + this browser) without triggering navigation
+    try {
+        localStorage.setItem(PAGE_KEY, page);
+        localStorage.setItem(`llamawatch.tab.${page}`, tab);
+    } catch (e) { /* storage blocked */ }
+    if (window.location.hash !== `#${tab}`) history.replaceState(null, '', `#${tab}`);
+
+    if (tabShownHooks[tab]) tabShownHooks[tab]();
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// Unsaved changes. Edit forms (shown while adding or editing something) and the
+// always-open settings cards record edits; leaving their tab asks to save or
+// discard, and an untouched edit form is simply closed.
+// ---------------------------------------------------------------------------
+
+const FORMS = {
+    'mqtt-server-form': { name: 'the MQTT server', popup: true, save: () => saveMqttServer(), discard: () => cancelMqttServer() },
+    'mqtt-monitor-form': { name: 'the MQTT monitor', popup: true, save: () => saveMqttMonitor(), discard: () => cancelMqttMonitor() },
+    'alpaca-monitor-form': { name: 'the Alpaca monitor', popup: true, save: () => saveAlpacaMonitor(), discard: () => cancelAlpacaMonitor() },
+    'monitor-group-form': { name: 'the safety group', popup: true, save: () => saveMonitorGroup(), discard: () => cancelMonitorGroup() },
+    'switch-form': { name: 'the switch', popup: true, save: () => saveSwitch(), discard: () => cancelSwitch() },
+    'weather-device-form': { name: 'the weather device', popup: true, save: () => saveWeatherDevice(), discard: () => cancelWeatherDevice() },
+    'settings-general': { name: 'General Settings', save: () => saveSettings(), discard: () => renderSettings() },
+    'settings-switch-device': { name: 'ASCOM Switch Device', save: () => saveSwitchDeviceSettings(), discard: () => renderSwitchDeviceSettings() },
+    'settings-broadcast': { name: 'Safety Broadcast', save: () => saveSafetyBroadcastSettings(), discard: () => renderSafetyBroadcastSettings() }
+};
+// A form is changed when its values differ from what they were when the user first
+// touched it (so typing and undoing, or autofill, doesn't count), or when code marks
+// it changed for edits that aren't form fields (e.g. reordering source chips).
+const formBaselines = {};
+const forcedDirty = new Set();
+
+function formValues(id) {
+    const el = document.getElementById(id);
+    if (!el) return '';
+    return JSON.stringify(Array.from(el.querySelectorAll('input, select, textarea'), f =>
+        (f.type === 'checkbox' || f.type === 'radio') ? f.checked : f.value));
+}
+
+function isFormDirty(id) {
+    if (forcedDirty.has(id)) return true;
+    return formBaselines[id] !== undefined && formValues(id) !== formBaselines[id];
+}
+
+function anyFormDirty() {
+    return Object.keys(FORMS).some(isFormDirty);
+}
+
+function markFormDirty(id) { forcedDirty.add(id); }
+function markFormClean(id) {
+    forcedDirty.delete(id);
+    delete formBaselines[id];
+}
+
+// Record a form's values just before the user first interacts with it
+const FORM_SELECTOR = Object.keys(FORMS).map(id => `#${id}`).join(',');
+['pointerdown', 'focusin', 'keydown'].forEach(type => document.addEventListener(type, event => {
+    const form = event.target.closest && event.target.closest(FORM_SELECTOR);
+    if (form && formBaselines[form.id] === undefined) formBaselines[form.id] = formValues(form.id);
+}, true));
+
+window.addEventListener('beforeunload', event => {
+    if (anyFormDirty()) {
+        event.preventDefault();
+        event.returnValue = '';
+    }
+});
+
+function isShown(el) {
+    return el.style.display !== 'none';
+}
+
+// Open an edit form (fresh: no unsaved changes) and bring it into view
+function showForm(id) {
+    const el = document.getElementById(id);
+    if (isFormDirty(id) && isShown(el) &&
+        !confirm(`Discard your unsaved changes to ${FORMS[id].name}?`)) {
+        return false;
+    }
+    el.style.display = 'block';
+    markFormClean(id);
+    el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    return true;
+}
+
+function hideForm(id) {
+    document.getElementById(id).style.display = 'none';
+    markFormClean(id);
+}
+
+// Resolves 'save', 'discard' or 'stay'
+function askUnsaved(names) {
+    const dialog = document.getElementById('unsaved-dialog');
+    document.getElementById('unsaved-dialog-text').textContent =
+        `You have unsaved changes to ${names.join(' and ')}.`;
+    return new Promise(resolve => {
+        const done = choice => {
+            dialog.querySelectorAll('button[data-choice]').forEach(b => { b.onclick = null; });
+            dialog.oncancel = null;
+            if (dialog.open) dialog.close();
+            resolve(choice);
+        };
+        dialog.querySelectorAll('button[data-choice]').forEach(b => { b.onclick = () => done(b.dataset.choice); });
+        dialog.oncancel = event => { event.preventDefault(); done('stay'); };  // Esc
+        dialog.showModal();
+    });
+}
+
+// Before leaving a tab: true to go on, false to stay
+async function guardNavigation(tab) {
+    const container = document.getElementById(`tab-${tab}`);
+    if (!container) return true;
+    const forms = Object.keys(FORMS).filter(id => {
+        const el = document.getElementById(id);
+        return el && container.contains(el) && isShown(el);
+    });
+    const dirty = forms.filter(id => isFormDirty(id));
+
+    if (dirty.length > 0) {
+        const choice = await askUnsaved(dirty.map(id => FORMS[id].name));
+        if (choice === 'stay') return false;
+        for (const id of dirty) {
+            if (choice === 'save') {
+                await FORMS[id].save();
+                if (isFormDirty(id)) return false;  // not saved (e.g. a required field is missing)
+            } else {
+                FORMS[id].discard();
+                markFormClean(id);
+            }
+        }
+    }
+
+    // Close edit forms that were open but untouched, so the tab reopens on its list
+    forms.filter(id => FORMS[id].popup && isShown(document.getElementById(id)))
+        .forEach(id => FORMS[id].discard());
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+
 // Initialize
 document.addEventListener('DOMContentLoaded', async () => {
+    // Open the tab from the URL hash, else the page used last, else Status
+    let target = window.location.hash.substring(1);
+    if (!pageOfTab(TAB_ALIASES[target] || target) && !PAGES[target]) {
+        try { target = localStorage.getItem(PAGE_KEY); } catch (e) { target = null; }
+    }
+    if (target) await switchTab(target);
+
+    // A typed or bookmarked #tab link while the page is open
+    window.addEventListener('hashchange', async () => {
+        const wanted = window.location.hash.substring(1);
+        if (wanted === currentTab()) return;
+        if (!(await switchTab(wanted))) history.replaceState(null, '', `#${currentTab()}`);
+    });
+
     await loadConfig();
     await refreshStatus();
     await loadLoggingStatus();
@@ -43,39 +329,10 @@ document.addEventListener('DOMContentLoaded', async () => {
     // Auto-connect ASCOM devices on page load
     await autoConnectDevices();
 
-    // Auto-refresh status every 5 seconds
+    // The page's one status poll: status bar, Status tab and weather readings
     setInterval(refreshStatus, 5000);
-
-    // Handle hash navigation (for setup redirects)
-    if (window.location.hash) {
-        const tabName = window.location.hash.substring(1);
-        const validTabs = ['status', 'mqtt-servers', 'mqtt-monitors', 'alpaca-monitors', 'switches', 'weather-devices', 'settings'];
-        if (validTabs.includes(tabName)) {
-            switchTab(tabName);
-        }
-    }
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) refreshStatus(); });
 });
-
-// Tab switching
-function switchTab(tabName) {
-    // Update tab buttons
-    document.querySelectorAll('.tab').forEach(tab => {
-        tab.classList.remove('active');
-        // Find the button for this tab by checking its onclick attribute
-        if (tab.getAttribute('onclick') === `switchTab('${tabName}')`) {
-            tab.classList.add('active');
-        }
-    });
-
-    // Update tab content
-    document.querySelectorAll('.tab-content').forEach(content => {
-        content.classList.remove('active');
-    });
-    document.getElementById(`tab-${tabName}`).classList.add('active');
-
-    // Update URL hash without triggering navigation
-    history.replaceState(null, null, `#${tabName}`);
-}
 
 // Load configuration
 async function loadConfig() {
@@ -113,139 +370,162 @@ async function saveConfig() {
     }
 }
 
-// Refresh status
+// Refresh status: the page's one poll. Fetches monitor, group and weather status
+// together, then fills the status bar and the Status tab.
+let statusRefreshing = false;
+
 async function refreshStatus() {
+    if (statusRefreshing) return;
+    statusRefreshing = true;
     try {
-        const response = await fetch('/api/status');
-        const status = await response.json();
+        const [status, groupStatuses, weatherStatuses] = await Promise.all([
+            fetch('/api/status').then(r => r.json()),
+            fetch('/api/groups/status').then(r => r.ok ? r.json() : []).catch(() => []),
+            fetch('/api/weather/status').then(r => r.ok ? r.json() : []).catch(() => [])
+        ]);
 
-        // Update banner
-        const banner = document.getElementById('status-banner');
-        if (!status.is_connected) {
-            banner.className = 'status-banner status-disconnected';
-            banner.innerHTML = '⚡ DISCONNECTED - ASCOM device not connected. <span style="font-size: 0.85em; opacity: 0.9;">Clients must call PUT /connected to enable.</span>';
-        } else if (status.is_safe) {
-            banner.className = 'status-banner status-safe';
-            banner.textContent = '✓ SAFE - All monitors reporting safe conditions';
-        } else {
-            banner.className = 'status-banner status-unsafe';
-            banner.textContent = '⚠ UNSAFE - One or more monitors reporting unsafe conditions';
-        }
-
-        // Update connection status indicator
-        const connectionStatus = document.getElementById('connection-status');
-        const connectionText = connectionStatus.querySelector('.connection-text');
-        const connectionBtn = document.getElementById('connection-toggle-btn');
-        if (status.is_connected) {
-            connectionStatus.className = 'connection-status connected';
-            connectionText.textContent = 'Connected - ASCOM clients can query safety status';
-            connectionBtn.textContent = 'Disconnect';
-            connectionBtn.className = 'btn btn-danger connection-toggle';
-        } else {
-            connectionStatus.className = 'connection-status disconnected';
-            connectionText.textContent = 'Disconnected - Click Connect to enable ASCOM queries';
-            connectionBtn.textContent = 'Connect';
-            connectionBtn.className = 'btn btn-success connection-toggle';
-        }
-
-        // Update status list
+        renderStatusBar(status, groupStatuses, weatherStatuses);
+        renderAscomStatus(status);
         renderMonitorStatus(status.monitors);
-
-        // Fetch and render group status (pass full monitor data for detailed display)
-        try {
-            const groupsResponse = await fetch('/api/groups/status');
-            const groupStatuses = await groupsResponse.json();
-            renderGroupStatus(groupStatuses, status.monitors);
-        } catch (err) {
-            console.warn('Failed to fetch group status:', err);
-        }
-
-        // Update switch status list
+        renderGroupStatus(groupStatuses, status.monitors);
         renderSwitchStatus(status.switches || []);
-
-        // Fetch and render weather status
-        try {
-            const weatherResponse = await fetch('/api/weather/status');
-            const weatherStatus = await weatherResponse.json();
-            renderWeatherStatus(weatherStatus);
-        } catch (err) {
-            console.error('Failed to fetch weather status:', err);
-        }
+        renderWeatherStatus(weatherStatuses);
     } catch (error) {
         console.error('Failed to refresh status:', error);
+        const err = document.getElementById('status-error');
+        err.textContent = 'No response from Llama Watch: retrying every 5 s';
+        err.hidden = false;
+    } finally {
+        statusRefreshing = false;
     }
 }
 
-// Render weather status
-function renderWeatherStatus(weatherDevices) {
-    const container = document.getElementById('weather-status-list');
+// Monitor ids that are members of an enabled group: they count only through their group
+function groupedMonitorIds() {
+    const ids = new Set();
+    Object.values(config.monitor_groups || {}).forEach(group => {
+        if (group.enabled && group.members) group.members.forEach(id => ids.add(id));
+    });
+    return ids;
+}
 
-    if (!weatherDevices || weatherDevices.length === 0) {
-        container.innerHTML = '<p style="text-align: center; color: #999;">No weather devices configured</p>';
+// One line of key states under the nav, plus a red line naming what is unsafe
+function renderStatusBar(status, groups, weather) {
+    if (status.version) document.getElementById('app-version').textContent = status.version;
+    document.getElementById('app-location').textContent = config.location ? ` · ${config.location}` : '';
+
+    document.getElementById('ss-safety').innerHTML = safeHtml(status.is_safe);
+    document.getElementById('ss-ascom').innerHTML = status.is_connected
+        ? stateHtml('green', 'Connected')
+        : stateHtml('orange', 'Disconnected');
+
+    // Monitors that count toward safety on their own (not through a group)
+    const grouped = groupedMonitorIds();
+    const counted = (status.monitors || []).filter(m => m.enabled && m.include_in_safety && !grouped.has(m.id));
+    const unsafeMonitors = counted.filter(m => !m.is_safe);
+    const unsafeGroups = (groups || []).filter(g => g.enabled && !g.is_safe);
+    const parts = counted.length + (groups || []).filter(g => g.enabled).length;
+    const safeParts = parts - unsafeMonitors.length - unsafeGroups.length;
+    document.getElementById('ss-monitors').innerHTML = parts === 0
+        ? stateHtml('gray', 'None')
+        : stateHtml(safeParts === parts ? 'green' : 'red', `${safeParts}/${parts} safe`);
+
+    const monitoredWeather = (weather || []).filter(w => w.safety_monitored);
+    const unsafeWeather = monitoredWeather.filter(w => !w.is_safe);
+    let weatherText;
+    if ((weather || []).length === 0) {
+        weatherText = stateHtml('gray', 'No sources');
+    } else if (monitoredWeather.length === 0) {
+        weatherText = stateHtml('gray', 'Not monitored');
+    } else {
+        weatherText = safeHtml(unsafeWeather.length === 0);
+    }
+    document.getElementById('ss-weather').innerHTML = weatherText;
+
+    const broadcast = config.safety_broadcast || {};
+    document.getElementById('ss-broadcast').innerHTML = broadcast.enabled
+        ? stateHtml('green', 'Enabled')
+        : stateHtml('gray', 'Disabled');
+
+    // Error line: only when the overall state is UNSAFE
+    const err = document.getElementById('status-error');
+    if (status.is_safe) {
+        err.hidden = true;
+        return;
+    }
+    const reasons = [
+        ...unsafeMonitors.map(m => m.error ? `${m.name} (${m.error})` : m.name),
+        ...unsafeGroups.map(g => `${g.name} (group)`),
+        ...unsafeWeather.map(w => w.error ? `${w.name} (${w.error})` : w.name)
+    ];
+    if (parts === 0 && monitoredWeather.length === 0) {
+        err.textContent = 'No monitors configured: safety cannot be determined';
+    } else if (reasons.length === 0) {
+        err.textContent = 'Waiting for every monitor to report before showing Safe';
+    } else {
+        err.textContent = 'UNSAFE: ' + reasons.join(', ');
+    }
+    err.hidden = false;
+}
+
+function renderAscomStatus(status) {
+    document.getElementById('ascom-safety').innerHTML = safeHtml(status.is_safe);
+    document.getElementById('ascom-connection').innerHTML = status.is_connected
+        ? stateHtml('green', 'Connected')
+        : stateHtml('orange', 'Disconnected');
+    const button = document.getElementById('connection-toggle-btn');
+    button.textContent = status.is_connected ? 'Disconnect' : 'Connect';
+    button.className = status.is_connected ? 'tbtn small' : 'tbtn small primary';
+}
+
+// Comparison text for a monitor, e.g. "< 12" plus whether that is safe
+function monitorConditionHtml(m) {
+    const cfg = (m.monitor_type === 'MQTT' ? config.mqtt_monitors : config.alpaca_monitors)[m.id];
+    return cfg ? conditionText(cfg) : m.threshold.toFixed(2);
+}
+
+// One table row per monitor: status, name, value, condition, last update, Run and Safety toggles
+function monitorRowHtml(m) {
+    const value = m.current_value !== null && m.current_value !== undefined ? m.current_value.toFixed(2) : '&ndash;';
+    const payloadTitle = m.raw_payload ? ` title="Raw payload: ${escapeHtml(m.raw_payload)}"` : '';
+    const notSeen = m.enabled && !m.last_update && m.current_value == null;
+    const errorHtml = m.error && m.enabled
+        ? `<span class="sub${notSeen ? '' : ' err'}">${escapeHtml(m.error)}</span>`
+        : '';
+    const id = escapeHtml(m.id);
+    return `<tr${m.enabled ? '' : ' class="off"'}>` +
+        `<td class="nowrap">${monitorStateHtml(m)}</td>` +
+        `<td>${escapeHtml(m.name)} <span class="tag">${m.monitor_type === 'MQTT' ? 'MQTT' : 'Alpaca'}</span>${errorHtml}</td>` +
+        `<td class="num"${payloadTitle}>${value}</td>` +
+        `<td class="nowrap">${monitorConditionHtml(m)}</td>` +
+        `<td class="nowrap">${agoHtml(m.last_update)}</td>` +
+        `<td class="center">${miniToggle(m.enabled, `toggleMonitor('${id}', '${m.monitor_type}', this.checked)`, 'Run: stops data collection when off')}</td>` +
+        `<td class="center">${miniToggle(m.include_in_safety, `toggleMonitorSafety('${id}', '${m.monitor_type}', this.checked)`, 'Safety: counts toward overall safety (switches can still use it when off)')}</td>` +
+        `</tr>`;
+}
+
+const MONITOR_TABLE_HEAD = '<tr><th>Status</th><th>Monitor</th><th class="num">Value</th><th>Condition</th>' +
+    '<th>Updated</th><th class="center">Run</th><th class="center">Safety</th></tr>';
+
+// Render monitor status
+function renderMonitorStatus(monitors) {
+    const container = document.getElementById('monitor-status-list');
+
+    if (!monitors || monitors.length === 0) {
+        container.innerHTML = emptyHtml('No monitors configured');
         return;
     }
 
-    container.innerHTML = weatherDevices.map(device => {
-        const statusClass = device.enabled ? (device.is_safe ? 'safe' : 'unsafe') : 'disabled';
-        const statusText = device.enabled ? (device.is_safe ? 'SAFE' : 'UNSAFE') : 'DISABLED';
-        const lastUpdate = device.last_update
-            ? new Date(device.last_update).toLocaleString()
-            : 'Never';
+    // Grouped monitors are shown (and evaluated) under their group
+    const grouped = groupedMonitorIds();
+    const ungroupedMonitors = monitors.filter(m => !grouped.has(m.id));
 
-        // Build measurements table
-        const measurements = Object.entries(device.measurements || {}).map(([key, m]) => {
-            let measurementClass = '';
-            let statusIndicator = '';
+    if (ungroupedMonitors.length === 0) {
+        container.innerHTML = emptyHtml('All monitors are in safety groups (see Safety Groups below)');
+        return;
+    }
 
-            if (m.is_monitored) {
-                measurementClass = m.is_safe ? 'measurement-safe' : 'measurement-unsafe';
-                statusIndicator = m.is_safe
-                    ? '<span style="color: #27ae60; font-weight: bold;">✓</span>'
-                    : '<span style="color: #e74c3c; font-weight: bold;">✗</span>';
-            } else {
-                measurementClass = 'measurement-unmonitored';
-                statusIndicator = '<span style="color: #95a5a6;">—</span>';
-            }
-
-            const thresholdDisplay = m.is_monitored ? m.threshold.toFixed(2) : '—';
-
-            return `
-                <tr class="${measurementClass}">
-                    <td>${m.name}</td>
-                    <td style="text-align: right;">${m.value.toFixed(2)}</td>
-                    <td style="text-align: right;">${thresholdDisplay}</td>
-                    <td style="text-align: center;">${statusIndicator}</td>
-                </tr>
-            `;
-        }).join('');
-
-        return `
-            <div class="status-card ${statusClass}">
-                <div class="status-header">
-                    <span class="status-name">${device.name}</span>
-                    <span class="status-badge ${statusClass}">${statusText}</span>
-                </div>
-                <div class="status-details">
-                    <div><strong>Device:</strong> Weather Device ${device.device_number}</div>
-                    <div><strong>Last Update:</strong> ${lastUpdate}</div>
-                    ${device.error ? `<div style="color: #e74c3c;"><strong>Error:</strong> ${device.error}</div>` : ''}
-                </div>
-                <table class="measurements-table" style="width: 100%; margin-top: 10px; border-collapse: collapse;">
-                    <thead>
-                        <tr style="border-bottom: 1px solid #ddd;">
-                            <th style="text-align: left; padding: 5px;">Measurement</th>
-                            <th style="text-align: right; padding: 5px;">Value</th>
-                            <th style="text-align: right; padding: 5px;">Threshold</th>
-                            <th style="text-align: center; padding: 5px;">Status</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        ${measurements}
-                    </tbody>
-                </table>
-            </div>
-        `;
-    }).join('');
+    container.innerHTML = `<table class="wide">${MONITOR_TABLE_HEAD}${ungroupedMonitors.map(monitorRowHtml).join('')}</table>`;
 }
 
 // Render all
@@ -255,123 +535,16 @@ function renderAll() {
     renderAlpacaMonitors();
     renderMonitorGroups();
     renderSwitches();
-    renderSettings();
-    renderSwitchDeviceSettings();
-}
-
-// Render monitor status
-function renderMonitorStatus(monitors) {
-    const container = document.getElementById('monitor-status-list');
-
-    if (!monitors || monitors.length === 0) {
-        container.innerHTML = '<p style="text-align: center; color: #999;">No monitors configured</p>';
-        return;
+    // Settings cards with unsaved edits keep what the user typed
+    // Settings cards being edited keep their values; the others show the new config
+    const settingsCards = {
+        'settings-general': renderSettings,
+        'settings-switch-device': renderSwitchDeviceSettings,
+        'settings-broadcast': renderSafetyBroadcastSettings
+    };
+    for (const [id, render] of Object.entries(settingsCards)) {
+        if (!isFormDirty(id)) { render(); markFormClean(id); }
     }
-
-    // Get all monitor IDs that are in groups
-    const groupedMonitorIds = new Set();
-    if (config.monitor_groups) {
-        Object.values(config.monitor_groups).forEach(group => {
-            if (group.enabled && group.members) {
-                group.members.forEach(id => groupedMonitorIds.add(id));
-            }
-        });
-    }
-
-    // Filter out grouped monitors - they'll be shown in the Groups section
-    const ungroupedMonitors = monitors.filter(m => !groupedMonitorIds.has(m.id));
-
-    if (ungroupedMonitors.length === 0) {
-        container.innerHTML = '<p style="text-align: center; color: #999;">All monitors are in groups (see Monitor Group Status below)</p>';
-        return;
-    }
-
-    container.innerHTML = ungroupedMonitors.map(monitor => {
-        const statusClass = monitor.enabled ? (monitor.is_safe ? 'safe' : 'unsafe') : 'disabled';
-        const statusText = monitor.enabled ? (monitor.is_safe ? 'SAFE' : 'UNSAFE') : 'DISABLED';
-        const lastUpdate = monitor.last_update
-            ? new Date(monitor.last_update).toLocaleString()
-            : 'Never';
-
-        // Calculate pending state info
-        let pendingInfo = '';
-        if (monitor.pending_is_safe !== null && monitor.pending_is_safe !== undefined && monitor.pending_since) {
-            const pendingSince = new Date(monitor.pending_since);
-            const now = new Date();
-            const elapsedSeconds = Math.floor((now - pendingSince) / 1000);
-            const remainingSeconds = Math.max(0, monitor.hold_time_seconds - elapsedSeconds);
-
-            const currentStateText = monitor.is_safe ? 'SAFE' : 'UNSAFE';
-            const pendingStateText = monitor.pending_is_safe ? 'SAFE' : 'UNSAFE';
-            const pendingClass = monitor.pending_is_safe ? 'safe' : 'unsafe';
-
-            pendingInfo = `
-                <div class="card-row" style="grid-column: 1 / -1;">
-                    <div style="background-color: #fff3cd; border: 1px solid #ffc107; padding: 8px; border-radius: 4px;">
-                        <strong>⏱ Pending Change:</strong> ${currentStateText} → <span class="${pendingClass}">${pendingStateText}</span>
-                        <br>
-                        <span style="font-size: 0.9em;">Countdown: ${remainingSeconds}s remaining (hold time: ${monitor.hold_time_seconds}s)</span>
-                    </div>
-                </div>
-            `;
-        }
-
-        return `
-            <div class="card ${statusClass}">
-                <h3>
-                    <span class="status-indicator ${statusClass}"></span>
-                    ${monitor.name} (${monitor.monitor_type})
-                    <span style="float: right;">
-                        <label class="monitor-toggle" title="Enable/disable monitor (stops data collection when off)">
-                            <input type="checkbox" ${monitor.enabled ? 'checked' : ''} onchange="toggleMonitor('${monitor.id}', '${monitor.monitor_type}', this.checked)">
-                            <span>Run</span>
-                        </label>
-                        <label class="monitor-toggle" style="margin-left: 8px;" title="Include in safety calculation (can still be used by switches when off)">
-                            <input type="checkbox" ${monitor.include_in_safety ? 'checked' : ''} onchange="toggleMonitorSafety('${monitor.id}', '${monitor.monitor_type}', this.checked)">
-                            <span>Safety</span>
-                        </label>
-                    </span>
-                </h3>
-                <div class="card-grid">
-                    <div class="card-row">
-                        <span class="card-label">Status:</span>
-                        <span>${statusText}</span>
-                    </div>
-                    ${pendingInfo}
-                    <div class="card-row">
-                        <span class="card-label">Current Value:</span>
-                        <span>${monitor.current_value !== null ? monitor.current_value.toFixed(2) : 'N/A'}</span>
-                    </div>
-                    <div class="card-row">
-                        <span class="card-label">Threshold:</span>
-                        <span>${monitor.threshold.toFixed(2)}</span>
-                    </div>
-                    <div class="card-row">
-                        <span class="card-label">Last Update:</span>
-                        <span>${lastUpdate}</span>
-                    </div>
-                    ${monitor.hold_time_seconds > 0 ? `
-                    <div class="card-row">
-                        <span class="card-label">Hold Time:</span>
-                        <span>${monitor.hold_time_seconds}s</span>
-                    </div>
-                    ` : ''}
-                    ${monitor.error ? `
-                    <div class="card-row">
-                        <span class="card-label">Error:</span>
-                        <span style="color: #f44336;">${escapeHtml(monitor.error)}</span>
-                    </div>
-                    ` : ''}
-                    ${monitor.raw_payload ? `
-                    <div class="card-row" style="grid-column: 1 / -1;">
-                        <span class="card-label">Raw Payload:</span>
-                        <span style="font-family: monospace; font-size: 0.85em; word-break: break-all;">${escapeHtml(monitor.raw_payload)}</span>
-                    </div>
-                    ` : ''}
-                </div>
-            </div>
-        `;
-    }).join('');
 }
 
 // Toggle monitor enabled/disabled
@@ -434,28 +607,30 @@ function renderMqttServers() {
     const servers = Object.values(config.mqtt_servers);
 
     if (servers.length === 0) {
-        container.innerHTML = '<p style="text-align: center; color: #999;">No MQTT servers configured</p>';
+        container.innerHTML = emptyHtml('No MQTT servers configured');
         return;
     }
 
-    container.innerHTML = servers.map(server => `
-        <div class="list-item">
-            <div class="list-item-info">
-                <strong>${server.id}</strong> - ${server.host}:${server.port}
-                ${server.username ? ` (user: ${server.username})` : ''}
-            </div>
-            <div class="list-item-actions">
-                <button class="btn btn-primary" onclick="editMqttServer('${server.id}')">Edit</button>
-                <button class="btn btn-danger" onclick="deleteMqttServer('${server.id}')">Delete</button>
-            </div>
-        </div>
-    `).join('');
+    container.innerHTML = '<table class="wide"><tr><th>Server ID</th><th>Host</th><th class="num">Port</th><th>Username</th><th></th></tr>' +
+        servers.map(server => {
+            const id = escapeHtml(server.id);
+            return `<tr>
+                <td>${id}</td>
+                <td>${escapeHtml(server.host)}</td>
+                <td class="num">${server.port}</td>
+                <td>${server.username ? escapeHtml(server.username) : '<span class="muted">none</span>'}</td>
+                <td class="actions">
+                    <button class="tbtn small" onclick="editMqttServer('${id}')">Edit</button>
+                    <button class="tbtn small danger" onclick="deleteMqttServer('${id}')">Delete</button>
+                </td>
+            </tr>`;
+        }).join('') + '</table>';
 }
 
 function showAddMqttServer() {
+    if (!showForm('mqtt-server-form')) return;
     currentEditId = null;
     currentEditType = 'mqtt-server';
-    document.getElementById('mqtt-server-form').style.display = 'block';
     document.getElementById('mqtt-server-id').value = '';
     document.getElementById('mqtt-server-id').disabled = false;
     document.getElementById('mqtt-server-host').value = '';
@@ -465,12 +640,12 @@ function showAddMqttServer() {
 }
 
 function editMqttServer(id) {
+    if (!showForm('mqtt-server-form')) return;
     const server = config.mqtt_servers[id];
     if (!server) return;
 
     currentEditId = id;
     currentEditType = 'mqtt-server';
-    document.getElementById('mqtt-server-form').style.display = 'block';
     document.getElementById('mqtt-server-id').value = server.id;
     document.getElementById('mqtt-server-id').disabled = true; // Can't change ID when editing
     document.getElementById('mqtt-server-host').value = server.host;
@@ -480,7 +655,7 @@ function editMqttServer(id) {
 }
 
 function cancelMqttServer() {
-    document.getElementById('mqtt-server-form').style.display = 'none';
+    hideForm('mqtt-server-form');
     currentEditId = null;
     currentEditType = null;
 }
@@ -511,7 +686,7 @@ function saveMqttServer() {
         password: password || null
     };
 
-    saveConfig().then(success => {
+    return saveConfig().then(success => {
         if (success) {
             cancelMqttServer();
             renderMqttServers();
@@ -531,7 +706,7 @@ function deleteMqttServer(id) {
     }
 
     delete config.mqtt_servers[id];
-    saveConfig().then(success => {
+    return saveConfig().then(success => {
         if (success) {
             renderMqttServers();
         }
@@ -544,23 +719,39 @@ function renderMqttMonitors() {
     const monitors = Object.values(config.mqtt_monitors);
 
     if (monitors.length === 0) {
-        container.innerHTML = '<p style="text-align: center; color: #999;">No MQTT monitors configured</p>';
+        container.innerHTML = emptyHtml('No MQTT monitors configured');
         return;
     }
 
-    container.innerHTML = monitors.map(monitor => `
-        <div class="list-item">
-            <div class="list-item-info">
-                <strong>${monitor.name}</strong> (${monitor.id})<br>
-                Server: ${monitor.server_id}, Topic: ${monitor.topic}<br>
-                JSON Path: ${monitor.json_path || '(raw value)'}, Threshold: ${getOperatorSymbol(monitor.operator)} ${monitor.threshold}
-            </div>
-            <div class="list-item-actions">
-                <button class="btn btn-primary" onclick="editMqttMonitor('${monitor.id}')">Edit</button>
-                <button class="btn btn-danger" onclick="deleteMqttMonitor('${monitor.id}')">Delete</button>
-            </div>
-        </div>
-    `).join('');
+    container.innerHTML = '<table class="wide"><tr><th>Monitor</th><th>Server / Topic</th><th>JSON Path</th><th>Condition</th><th>State</th><th></th></tr>' +
+        monitors.map(monitor => {
+            const id = escapeHtml(monitor.id);
+            return `<tr${monitor.enabled === false ? ' class="off"' : ''}>
+                <td>${escapeHtml(monitor.name)}<span class="sub">${id}</span></td>
+                <td>${escapeHtml(monitor.server_id)}<span class="sub mono">${escapeHtml(monitor.topic)}</span></td>
+                <td>${monitor.json_path ? `<span class="mono">${escapeHtml(monitor.json_path)}</span>` : '<span class="muted">raw value</span>'}</td>
+                <td class="nowrap">${conditionText(monitor)}</td>
+                <td class="nowrap">${monitorConfigStateHtml(monitor)}</td>
+                <td class="actions">
+                    <button class="tbtn small" onclick="editMqttMonitor('${id}')">Edit</button>
+                    <button class="tbtn small danger" onclick="deleteMqttMonitor('${id}')">Delete</button>
+                </td>
+            </tr>`;
+        }).join('') + '</table>';
+}
+
+// "< 12 (unsafe when true)" for a monitor config
+function conditionText(monitor) {
+    return `${getOperatorSymbol(monitor.operator)} ${monitor.threshold}` +
+        `<span class="sub">${monitor.safe_when_true ? 'safe' : 'unsafe'} when true</span>`;
+}
+
+// Enabled / Disabled, and whether it counts toward safety
+function monitorConfigStateHtml(monitor) {
+    if (monitor.enabled === false) return stateHtml('gray', 'Disabled');
+    return monitor.include_in_safety === false
+        ? 'Enabled<span class="sub">not in safety</span>'
+        : 'Enabled';
 }
 
 function updateMqttServerSelects() {
@@ -573,10 +764,10 @@ function updateMqttServerSelects() {
 }
 
 function showAddMqttMonitor() {
+    if (!showForm('mqtt-monitor-form')) return;
     updateMqttServerSelects();
     currentEditId = null;
     currentEditType = 'mqtt-monitor';
-    document.getElementById('mqtt-monitor-form').style.display = 'block';
     document.getElementById('mqtt-monitor-id').value = '';
     document.getElementById('mqtt-monitor-id').disabled = false;
     document.getElementById('mqtt-monitor-name').value = '';
@@ -589,21 +780,16 @@ function showAddMqttMonitor() {
     document.getElementById('mqtt-monitor-hold-time').value = '0';
     // Switch integration fields
     document.getElementById('mqtt-monitor-include-in-safety').checked = true;
-    document.getElementById('mqtt-monitor-include-in-switch').checked = false;
-    document.getElementById('mqtt-monitor-switch-name').value = '';
-    document.getElementById('mqtt-monitor-switch-timeout').value = '';
-    document.getElementById('mqtt-monitor-switch-hold-time').value = '';
-    document.getElementById('mqtt-switch-fields').style.display = 'none';
 }
 
 function editMqttMonitor(id) {
+    if (!showForm('mqtt-monitor-form')) return;
     const monitor = config.mqtt_monitors[id];
     if (!monitor) return;
 
     updateMqttServerSelects();
     currentEditId = id;
     currentEditType = 'mqtt-monitor';
-    document.getElementById('mqtt-monitor-form').style.display = 'block';
     document.getElementById('mqtt-monitor-id').value = monitor.id;
     document.getElementById('mqtt-monitor-id').disabled = true; // Can't change ID when editing
     document.getElementById('mqtt-monitor-name').value = monitor.name;
@@ -620,7 +806,7 @@ function editMqttMonitor(id) {
 }
 
 function cancelMqttMonitor() {
-    document.getElementById('mqtt-monitor-form').style.display = 'none';
+    hideForm('mqtt-monitor-form');
     currentEditId = null;
     currentEditType = null;
 }
@@ -669,7 +855,7 @@ function saveMqttMonitor() {
         include_in_safety
     };
 
-    saveConfig().then(success => {
+    return saveConfig().then(success => {
         if (success) {
             cancelMqttMonitor();
             renderMqttMonitors();
@@ -681,7 +867,7 @@ function deleteMqttMonitor(id) {
     if (!confirm(`Delete MQTT monitor '${id}'?`)) return;
 
     delete config.mqtt_monitors[id];
-    saveConfig().then(success => {
+    return saveConfig().then(success => {
         if (success) {
             renderMqttMonitors();
         }
@@ -694,29 +880,32 @@ function renderAlpacaMonitors() {
     const monitors = Object.values(config.alpaca_monitors);
 
     if (monitors.length === 0) {
-        container.innerHTML = '<p style="text-align: center; color: #999;">No Alpaca monitors configured</p>';
+        container.innerHTML = emptyHtml('No Alpaca monitors configured');
         return;
     }
 
-    container.innerHTML = monitors.map(monitor => `
-        <div class="list-item">
-            <div class="list-item-info">
-                <strong>${monitor.name}</strong> (${monitor.id})<br>
-                Host: ${monitor.host}:${monitor.port}, Device: ${monitor.device_type}/${monitor.device_number}<br>
-                Property: ${monitor.property}, Threshold: ${getOperatorSymbol(monitor.operator)} ${monitor.threshold}
-            </div>
-            <div class="list-item-actions">
-                <button class="btn btn-primary" onclick="editAlpacaMonitor('${monitor.id}')">Edit</button>
-                <button class="btn btn-danger" onclick="deleteAlpacaMonitor('${monitor.id}')">Delete</button>
-            </div>
-        </div>
-    `).join('');
+    container.innerHTML = '<table class="wide"><tr><th>Monitor</th><th>Host</th><th>Device</th><th>Property</th><th>Condition</th><th>State</th><th></th></tr>' +
+        monitors.map(monitor => {
+            const id = escapeHtml(monitor.id);
+            return `<tr${monitor.enabled === false ? ' class="off"' : ''}>
+                <td>${escapeHtml(monitor.name)}<span class="sub">${id}</span></td>
+                <td class="nowrap">${escapeHtml(monitor.host)}:${monitor.port}</td>
+                <td class="nowrap">${escapeHtml(monitor.device_type)} #${monitor.device_number}</td>
+                <td class="mono">${escapeHtml(monitor.property)}</td>
+                <td class="nowrap">${conditionText(monitor)}</td>
+                <td class="nowrap">${monitorConfigStateHtml(monitor)}</td>
+                <td class="actions">
+                    <button class="tbtn small" onclick="editAlpacaMonitor('${id}')">Edit</button>
+                    <button class="tbtn small danger" onclick="deleteAlpacaMonitor('${id}')">Delete</button>
+                </td>
+            </tr>`;
+        }).join('') + '</table>';
 }
 
 function showAddAlpacaMonitor() {
+    if (!showForm('alpaca-monitor-form')) return;
     currentEditId = null;
     currentEditType = 'alpaca-monitor';
-    document.getElementById('alpaca-monitor-form').style.display = 'block';
     document.getElementById('alpaca-monitor-id').value = '';
     document.getElementById('alpaca-monitor-id').disabled = false;
     document.getElementById('alpaca-monitor-name').value = '';
@@ -734,12 +923,12 @@ function showAddAlpacaMonitor() {
 }
 
 function editAlpacaMonitor(id) {
+    if (!showForm('alpaca-monitor-form')) return;
     const monitor = config.alpaca_monitors[id];
     if (!monitor) return;
 
     currentEditId = id;
     currentEditType = 'alpaca-monitor';
-    document.getElementById('alpaca-monitor-form').style.display = 'block';
     document.getElementById('alpaca-monitor-id').value = monitor.id;
     document.getElementById('alpaca-monitor-id').disabled = true;
     document.getElementById('alpaca-monitor-name').value = monitor.name;
@@ -758,7 +947,7 @@ function editAlpacaMonitor(id) {
 }
 
 function cancelAlpacaMonitor() {
-    document.getElementById('alpaca-monitor-form').style.display = 'none';
+    hideForm('alpaca-monitor-form');
     currentEditId = null;
     currentEditType = null;
 }
@@ -811,7 +1000,7 @@ function saveAlpacaMonitor() {
         include_in_safety
     };
 
-    saveConfig().then(success => {
+    return saveConfig().then(success => {
         if (success) {
             cancelAlpacaMonitor();
             renderAlpacaMonitors();
@@ -823,7 +1012,7 @@ function deleteAlpacaMonitor(id) {
     if (!confirm(`Delete Alpaca monitor '${id}'?`)) return;
 
     delete config.alpaca_monitors[id];
-    saveConfig().then(success => {
+    return saveConfig().then(success => {
         if (success) {
             renderAlpacaMonitors();
         }
@@ -842,8 +1031,10 @@ function saveSettings() {
     config.location = document.getElementById('device-location').value.trim();
     config.server_port = parseInt(document.getElementById('server-port').value);
 
-    saveConfig().then(success => {
+    return saveConfig().then(success => {
         if (success) {
+            markFormClean('settings-general');
+            refreshStatus();  // the header shows the location
             showNotification('Settings saved. Note: Server port and location changes require restart.', 'success');
         }
     });
@@ -877,9 +1068,42 @@ function saveSwitchDeviceSettings() {
         auto_connect
     };
 
-    saveConfig().then(success => {
+    return saveConfig().then(success => {
         if (success) {
+            markFormClean('settings-switch-device');
             showNotification('Switch device settings saved. Changes take effect after reload.', 'success');
+        }
+    });
+}
+
+// UDP Safety Broadcast Settings
+function renderSafetyBroadcastSettings() {
+    const broadcast = config.safety_broadcast || {};
+    document.getElementById('safety-broadcast-enabled').checked = broadcast.enabled === true;
+    document.getElementById('safety-broadcast-name').value = broadcast.name || 'Llama-Watch';
+    document.getElementById('safety-broadcast-address').value = broadcast.broadcast_address || '255.255.255.255';
+    document.getElementById('safety-broadcast-port').value = broadcast.port || 23435;
+    document.getElementById('safety-broadcast-interval').value = broadcast.interval_seconds || 30;
+    document.getElementById('safety-broadcast-interface').value = broadcast.interface || '0.0.0.0';
+}
+
+function saveSafetyBroadcastSettings() {
+    const previous = config.safety_broadcast;
+    config.safety_broadcast = {
+        enabled: document.getElementById('safety-broadcast-enabled').checked,
+        name: document.getElementById('safety-broadcast-name').value.trim() || 'Llama-Watch',
+        broadcast_address: document.getElementById('safety-broadcast-address').value.trim() || '255.255.255.255',
+        port: parseInt(document.getElementById('safety-broadcast-port').value) || 23435,
+        interval_seconds: parseInt(document.getElementById('safety-broadcast-interval').value) || 30,
+        interface: document.getElementById('safety-broadcast-interface').value.trim() || '0.0.0.0'
+    };
+
+    return saveConfig().then(success => {
+        if (success) {
+            markFormClean('settings-broadcast');
+            showNotification('Safety broadcast settings saved', 'success');
+        } else {
+            config.safety_broadcast = previous;
         }
     });
 }
@@ -901,31 +1125,22 @@ function renderLoggingStatus() {
     const container = document.getElementById('log-files-list');
 
     if (loggingStatus.files.length === 0) {
-        container.innerHTML = '<p style="color: #999; font-size: 0.9em;">No log files available</p>';
+        container.innerHTML = emptyHtml('No log files available');
         return;
     }
 
-    container.innerHTML = `
-        <h4 style="margin: 0 0 10px 0; font-size: 0.95em;">Available Log Files:</h4>
-        <div class="list-container" style="max-height: 200px; overflow-y: auto;">
-            ${loggingStatus.files.map(file => {
-                const sizeKB = (file.size / 1024).toFixed(1);
-                const modified = file.modified ? new Date(file.modified).toLocaleString() : 'Unknown';
-                const isCurrent = file.filename === loggingStatus.current_file;
-                return `
-                    <div class="list-item" style="padding: 8px;">
-                        <div class="list-item-info" style="font-size: 0.85em;">
-                            <strong>${escapeHtml(file.filename)}</strong>${isCurrent ? ' (current)' : ''}<br>
-                            Size: ${sizeKB} KB, Modified: ${modified}
-                        </div>
-                        <div class="list-item-actions">
-                            <button class="btn btn-primary" style="font-size: 0.8em; padding: 4px 8px;" onclick="downloadLogFile('${escapeHtml(file.filename)}')">Download</button>
-                        </div>
-                    </div>
-                `;
-            }).join('')}
-        </div>
-    `;
+    container.innerHTML = '<table><tr><th>Log File</th><th class="num">Size</th><th>Modified</th><th></th></tr>' +
+        loggingStatus.files.map(file => {
+            const sizeKB = (file.size / 1024).toFixed(1);
+            const modified = file.modified ? new Date(file.modified).toLocaleString() : 'Unknown';
+            const isCurrent = file.filename === loggingStatus.current_file;
+            return `<tr>
+                <td class="mono">${escapeHtml(file.filename)}${isCurrent ? ' <span class="tag">current</span>' : ''}</td>
+                <td class="num">${sizeKB} KB</td>
+                <td class="nowrap">${modified}</td>
+                <td class="actions"><button class="tbtn small" onclick="downloadLogFile('${escapeHtml(file.filename)}')">Download</button></td>
+            </tr>`;
+        }).join('') + '</table>';
 }
 
 async function toggleLogging(enabled) {
@@ -1040,24 +1255,22 @@ function showNotification(message, type) {
 // Switch Status Display
 // ============================================================================
 
+function triggeredHtml(isTriggered) {
+    return isTriggered ? stateHtml('red', 'Triggered') : stateHtml('green', 'Not Triggered');
+}
+
 function renderSwitchStatus(switches) {
     const container = document.getElementById('switches-status-list');
     const section = document.getElementById('switches-status-section');
 
     if (!switches || switches.length === 0) {
-        section.style.display = 'none';
+        section.hidden = true;
         return;
     }
 
-    section.style.display = 'block';
+    section.hidden = false;
 
     container.innerHTML = switches.map(sw => {
-        const statusClass = sw.enabled ? (sw.is_triggered ? 'unsafe' : 'safe') : 'disabled';
-        const statusText = sw.enabled ? (sw.is_triggered ? 'TRIGGERED' : 'NOT TRIGGERED') : 'DISABLED';
-        const lastUpdate = sw.last_update
-            ? new Date(sw.last_update).toLocaleString()
-            : 'Never';
-
         // Format logic description
         let logicText = '';
         if (sw.logic === 'any') {
@@ -1068,84 +1281,31 @@ function renderSwitchStatus(switches) {
             logicText = `At least ${sw.logic.min_of.count} of ${sw.source_states.length} sources`;
         }
 
-        // Calculate pending state info
-        let pendingInfo = '';
-        if (sw.pending_is_triggered !== null && sw.pending_is_triggered !== undefined && sw.pending_since) {
-            const pendingSince = new Date(sw.pending_since);
-            const now = new Date();
-            const elapsedSeconds = Math.floor((now - pendingSince) / 1000);
-            const remainingSeconds = Math.max(0, sw.hold_time_seconds - elapsedSeconds);
-
-            const currentStateText = sw.is_triggered ? 'TRIGGERED' : 'NOT TRIGGERED';
-            const pendingStateText = sw.pending_is_triggered ? 'TRIGGERED' : 'NOT TRIGGERED';
-            const pendingClass = sw.pending_is_triggered ? 'unsafe' : 'safe';
-
-            pendingInfo = `
-                <div class="card-row" style="grid-column: 1 / -1;">
-                    <div style="background-color: #fff3cd; border: 1px solid #ffc107; padding: 8px; border-radius: 4px;">
-                        <strong>⏱ Pending Change:</strong> ${currentStateText} → <span class="${pendingClass}">${pendingStateText}</span>
-                        <br>
-                        <span style="font-size: 0.9em;">Countdown: ${remainingSeconds}s remaining (hold time: ${sw.hold_time_seconds}s)</span>
-                    </div>
-                </div>
-            `;
+        let stateText;
+        if (!sw.enabled) {
+            stateText = stateHtml('gray', 'Disabled');
+        } else if (sw.pending_is_triggered != null && sw.pending_since) {
+            const now = sw.is_triggered ? 'Triggered' : 'Not Triggered';
+            const next = sw.pending_is_triggered ? 'Triggered' : 'Not Triggered';
+            stateText = stateHtml('orange', `${now} &rarr; ${next}`) +
+                ` <span class="muted">in ${pendingRemaining(sw.pending_since, sw.hold_time_seconds)}s</span>`;
+        } else {
+            stateText = triggeredHtml(sw.is_triggered);
         }
 
-        // Format source states
-        const sourcesHtml = sw.source_states.map(source => {
-            const sourceClass = source.is_triggered ? 'unsafe' : 'safe';
-            const sourceIcon = source.is_triggered ? '⚠' : '✓';
-            return `
-                <div style="display: flex; align-items: center; gap: 8px; padding: 4px 0;">
-                    <span class="status-indicator ${sourceClass}" style="width: 10px; height: 10px;"></span>
-                    <span>${sourceIcon} ${escapeHtml(source.monitor_name)}</span>
-                    ${source.current_value !== null ? `<span style="color: #666;">(${source.current_value.toFixed(2)})</span>` : ''}
-                    ${source.error ? `<span style="color: #f44336; font-size: 0.85em;">[${escapeHtml(source.error)}]</span>` : ''}
-                </div>
-            `;
-        }).join('');
+        const sourcesHtml = sw.source_states.map(source => `<tr>
+                <td class="nowrap">${triggeredHtml(source.is_triggered)}</td>
+                <td>${escapeHtml(source.monitor_name)}${source.error ? `<span class="sub err">${escapeHtml(source.error)}</span>` : ''}</td>
+                <td class="num">${source.current_value !== null && source.current_value !== undefined ? source.current_value.toFixed(2) : '&ndash;'}</td>
+            </tr>`).join('');
 
-        return `
-            <div class="card ${statusClass}">
-                <h3>
-                    <span class="status-indicator ${statusClass}"></span>
-                    ${escapeHtml(sw.name)}
-                </h3>
-                <div class="card-grid">
-                    <div class="card-row">
-                        <span class="card-label">Status:</span>
-                        <span class="${statusClass}">${statusText}</span>
-                    </div>
-                    <div class="card-row">
-                        <span class="card-label">Logic:</span>
-                        <span>${logicText}</span>
-                    </div>
-                    ${pendingInfo}
-                    <div class="card-row">
-                        <span class="card-label">Last Update:</span>
-                        <span>${lastUpdate}</span>
-                    </div>
-                    ${sw.hold_time_seconds > 0 ? `
-                    <div class="card-row">
-                        <span class="card-label">Hold Time:</span>
-                        <span>${sw.hold_time_seconds}s</span>
-                    </div>
-                    ` : ''}
-                    ${sw.error ? `
-                    <div class="card-row">
-                        <span class="card-label">Error:</span>
-                        <span style="color: #f44336;">${escapeHtml(sw.error)}</span>
-                    </div>
-                    ` : ''}
-                    <div class="card-row" style="grid-column: 1 / -1;">
-                        <span class="card-label">Sources (${sw.source_states.length}):</span>
-                        <div style="margin-top: 4px;">
-                            ${sourcesHtml}
-                        </div>
-                    </div>
-                </div>
+        return `<div class="block-head">
+                <strong>${escapeHtml(sw.name)}</strong>
+                <span>${stateText}</span>
+                <span class="muted">${logicText}${sw.hold_time_seconds > 0 ? ` &middot; hold ${sw.hold_time_seconds}s` : ''} &middot; updated ${agoText(sw.last_update)}</span>
             </div>
-        `;
+            ${sw.error ? `<p class="err block-note">${escapeHtml(sw.error)}</p>` : ''}
+            <table><tr><th>Source</th><th>Monitor</th><th class="num">Value</th></tr>${sourcesHtml}</table>`;
     }).join('');
 }
 
@@ -1155,11 +1315,11 @@ function renderGroupStatus(groups, allMonitors) {
     const section = document.getElementById('groups-status-section');
 
     if (!groups || groups.length === 0) {
-        section.style.display = 'none';
+        section.hidden = true;
         return;
     }
 
-    section.style.display = 'block';
+    section.hidden = false;
 
     // Build a map of monitor id -> full monitor data for detailed display
     const monitorMap = {};
@@ -1168,101 +1328,37 @@ function renderGroupStatus(groups, allMonitors) {
     }
 
     container.innerHTML = groups.map(group => {
-        const statusClass = group.enabled ? (group.is_safe ? 'safe' : 'unsafe') : 'disabled';
-        const statusText = group.enabled ? (group.is_safe ? 'SAFE' : 'UNSAFE') : 'DISABLED';
-
         // Format logic description
         let logicText = '';
         if (group.logic === 'any') {
-            logicText = 'Unsafe if ANY member unsafe (OR)';
+            logicText = 'Unsafe if ANY member is unsafe (OR)';
         } else if (group.logic === 'all') {
-            logicText = 'Unsafe only if ALL members unsafe (AND)';
+            logicText = 'Unsafe only if ALL members are unsafe (AND)';
         } else if (group.logic && group.logic.min_of) {
-            logicText = `Unsafe if at least ${group.logic.min_of.count} of ${group.member_statuses.length} members unsafe`;
+            logicText = `Unsafe if at least ${group.logic.min_of.count} of ${group.member_statuses.length} members are unsafe`;
         }
 
-        // Format member states with full details
+        const stateText = group.enabled ? safeHtml(group.is_safe) : stateHtml('gray', 'Disabled');
+
+        // Members with full monitor data use the same row as the Monitors table
         const membersHtml = group.member_statuses.map(member => {
-            const memberClass = member.is_safe ? 'safe' : 'unsafe';
-            const memberIcon = member.is_safe ? '✓' : '⚠';
-
-            // Get full monitor data if available
-            const fullMonitor = monitorMap[member.id];
-            let valueInfo = '';
-            let lastUpdateInfo = '';
-            let toggleHtml = '';
-            let monitorType = '';
-
-            if (fullMonitor) {
-                if (fullMonitor.current_value !== null && fullMonitor.current_value !== undefined) {
-                    valueInfo = `<span style="color: #666;">(${fullMonitor.current_value.toFixed(2)} vs ${fullMonitor.threshold})</span>`;
-                }
-                if (fullMonitor.last_update) {
-                    const lastUpdate = new Date(fullMonitor.last_update);
-                    const ago = Math.floor((Date.now() - lastUpdate.getTime()) / 1000);
-                    lastUpdateInfo = `<span style="color: #888; font-size: 0.8em;">${ago}s ago</span>`;
-                }
-                monitorType = fullMonitor.monitor_type || '';
-                // Two toggles: Enabled (monitor runs) and Safety (contributes to safety)
-                toggleHtml = `
-                    <label class="monitor-toggle" style="margin-left: 8px; font-size: 0.85em;" title="Enable/disable monitor (stops data collection when off)">
-                        <input type="checkbox" ${fullMonitor.enabled ? 'checked' : ''} onchange="toggleMonitor('${member.id}', '${monitorType}', this.checked)">
-                        <span>Run</span>
-                    </label>
-                    <label class="monitor-toggle" style="margin-left: 8px; font-size: 0.85em;" title="Include in safety calculation (can still be used by switches when off)">
-                        <input type="checkbox" ${fullMonitor.include_in_safety ? 'checked' : ''} onchange="toggleMonitorSafety('${member.id}', '${monitorType}', this.checked)">
-                        <span>Safety</span>
-                    </label>
-                `;
-            }
-
-            return `
-                <div style="display: flex; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid #eee;">
-                    <span class="status-indicator ${memberClass}" style="width: 12px; height: 12px;"></span>
-                    <span style="flex: 1;">${memberIcon} ${escapeHtml(member.name)} ${valueInfo}</span>
-                    ${lastUpdateInfo}
-                    ${toggleHtml}
-                    ${member.error ? `<span style="color: #f44336; font-size: 0.85em;">[${escapeHtml(member.error)}]</span>` : ''}
-                </div>
-            `;
+            const full = monitorMap[member.id];
+            if (full) return monitorRowHtml(full);
+            return `<tr>
+                <td class="nowrap">${safeHtml(member.is_safe)}</td>
+                <td>${escapeHtml(member.name)}${member.error ? `<span class="sub err">${escapeHtml(member.error)}</span>` : ''}</td>
+                <td></td><td></td><td></td><td></td><td></td>
+            </tr>`;
         }).join('');
 
-        return `
-            <div class="card ${statusClass}">
-                <h3>
-                    <span class="status-indicator ${statusClass}"></span>
-                    ${escapeHtml(group.name)}
-                </h3>
-                <div class="card-grid">
-                    <div class="card-row">
-                        <span class="card-label">Status:</span>
-                        <span class="${statusClass}">${statusText}</span>
-                    </div>
-                    <div class="card-row">
-                        <span class="card-label">Logic:</span>
-                        <span>${logicText}</span>
-                    </div>
-                    ${group.description ? `
-                    <div class="card-row">
-                        <span class="card-label">Description:</span>
-                        <span>${escapeHtml(group.description)}</span>
-                    </div>
-                    ` : ''}
-                    ${group.error ? `
-                    <div class="card-row">
-                        <span class="card-label">Error:</span>
-                        <span style="color: #f44336;">${escapeHtml(group.error)}</span>
-                    </div>
-                    ` : ''}
-                    <div class="card-row" style="grid-column: 1 / -1;">
-                        <span class="card-label">Members (${group.member_statuses.length}):</span>
-                        <div style="margin-top: 4px;">
-                            ${membersHtml}
-                        </div>
-                    </div>
-                </div>
+        return `<div class="block-head">
+                <strong>${escapeHtml(group.name)}</strong>
+                <span>${stateText}</span>
+                <span class="muted">${logicText}</span>
             </div>
-        `;
+            ${group.description ? `<p class="muted block-note">${escapeHtml(group.description)}</p>` : ''}
+            ${group.error ? `<p class="err block-note">${escapeHtml(group.error)}</p>` : ''}
+            <table class="wide">${MONITOR_TABLE_HEAD}${membersHtml}</table>`;
     }).join('');
 }
 
@@ -1275,34 +1371,33 @@ function renderSwitches() {
     const switches = Object.values(config.switches || {});
 
     if (switches.length === 0) {
-        container.innerHTML = '<p style="text-align: center; color: #999;">No switches configured. Create switches to aggregate multiple monitors.</p>';
+        container.innerHTML = emptyHtml('No switches configured. Create switches to aggregate multiple monitors.');
         return;
     }
 
-    container.innerHTML = switches.map(sw => {
-        let logicText = '';
-        if (sw.logic === 'any') {
-            logicText = 'ANY (OR)';
-        } else if (sw.logic === 'all') {
-            logicText = 'ALL (AND)';
-        } else if (sw.logic && sw.logic.min_of) {
-            logicText = `MIN ${sw.logic.min_of.count}`;
-        }
-
-        return `
-            <div class="list-item">
-                <div class="list-item-info">
-                    <strong>${escapeHtml(sw.name)}</strong> (${escapeHtml(sw.id)})<br>
-                    Logic: ${logicText}, Sources: ${sw.sources.length}, Hold: ${sw.hold_time_seconds}s
-                    ${!sw.enabled ? '<span style="color: #999;"> [Disabled]</span>' : ''}
-                </div>
-                <div class="list-item-actions">
-                    <button class="btn btn-primary" onclick="editSwitch('${escapeHtml(sw.id)}')">Edit</button>
-                    <button class="btn btn-danger" onclick="deleteSwitch('${escapeHtml(sw.id)}')">Delete</button>
-                </div>
-            </div>
-        `;
-    }).join('');
+    container.innerHTML = '<table class="wide"><tr><th>Switch</th><th>Logic</th><th class="num">Sources</th><th class="num">Hold</th><th>State</th><th></th></tr>' +
+        switches.map(sw => {
+            let logicText = '';
+            if (sw.logic === 'any') {
+                logicText = 'ANY (OR)';
+            } else if (sw.logic === 'all') {
+                logicText = 'ALL (AND)';
+            } else if (sw.logic && sw.logic.min_of) {
+                logicText = `MIN ${sw.logic.min_of.count} of ${sw.sources.length}`;
+            }
+            const id = escapeHtml(sw.id);
+            return `<tr${sw.enabled ? '' : ' class="off"'}>
+                <td>${escapeHtml(sw.name)}<span class="sub">${id}</span></td>
+                <td class="nowrap">${logicText}</td>
+                <td class="num">${sw.sources.length}</td>
+                <td class="num">${sw.hold_time_seconds}s</td>
+                <td class="nowrap">${enabledHtml(sw.enabled)}</td>
+                <td class="actions">
+                    <button class="tbtn small" onclick="editSwitch('${id}')">Edit</button>
+                    <button class="tbtn small danger" onclick="deleteSwitch('${id}')">Delete</button>
+                </td>
+            </tr>`;
+        }).join('') + '</table>';
 }
 
 function toggleSwitchLogicOptions() {
@@ -1310,45 +1405,33 @@ function toggleSwitchLogicOptions() {
     document.getElementById('switch-min-count-group').style.display = logic === 'min_of' ? 'block' : 'none';
 }
 
-function populateSwitchSources() {
-    const container = document.getElementById('switch-sources-container');
+// Checkbox list of all MQTT and Alpaca monitors, for group members and switch sources
+function monitorCheckListHtml(checkboxClass) {
     const mqttMonitors = Object.values(config.mqtt_monitors || {});
     const alpacaMonitors = Object.values(config.alpaca_monitors || {});
 
     if (mqttMonitors.length === 0 && alpacaMonitors.length === 0) {
-        container.innerHTML = '<p style="color: #999;">No monitors available. Create MQTT or Alpaca monitors first.</p>';
-        return;
+        return emptyHtml('No monitors available. Create MQTT or Alpaca monitors first.');
     }
 
-    let html = '';
+    const section = (title, monitors) => monitors.length === 0 ? '' :
+        `<div class="list-title">${title}</div>` +
+        monitors.map(m => `<label>
+                <input type="checkbox" class="${checkboxClass}" value="${escapeHtml(m.id)}">
+                <span>${escapeHtml(m.name)}<span class="muted">${escapeHtml(m.id)}</span></span>
+            </label>`).join('');
 
-    if (mqttMonitors.length > 0) {
-        html += '<div style="margin-bottom: 10px;"><strong>MQTT Monitors:</strong></div>';
-        html += mqttMonitors.map(m => `
-            <label style="display: block; margin: 4px 0;">
-                <input type="checkbox" class="switch-source-checkbox" value="${escapeHtml(m.id)}">
-                ${escapeHtml(m.name)} (${escapeHtml(m.id)})
-            </label>
-        `).join('');
-    }
+    return section('MQTT Monitors', mqttMonitors) + section('Alpaca Monitors', alpacaMonitors);
+}
 
-    if (alpacaMonitors.length > 0) {
-        html += '<div style="margin: 10px 0;"><strong>Alpaca Monitors:</strong></div>';
-        html += alpacaMonitors.map(m => `
-            <label style="display: block; margin: 4px 0;">
-                <input type="checkbox" class="switch-source-checkbox" value="${escapeHtml(m.id)}">
-                ${escapeHtml(m.name)} (${escapeHtml(m.id)})
-            </label>
-        `).join('');
-    }
-
-    container.innerHTML = html;
+function populateSwitchSources() {
+    document.getElementById('switch-sources-container').innerHTML = monitorCheckListHtml('switch-source-checkbox');
 }
 
 function showAddSwitch() {
+    if (!showForm('switch-form')) return;
     currentEditId = null;
     currentEditType = 'switch';
-    document.getElementById('switch-form').style.display = 'block';
     document.getElementById('switch-form-title').textContent = 'Add Switch';
     document.getElementById('switch-id').value = '';
     document.getElementById('switch-id').disabled = false;
@@ -1368,12 +1451,12 @@ function showAddSwitch() {
 }
 
 function editSwitch(id) {
+    if (!showForm('switch-form')) return;
     const sw = config.switches[id];
     if (!sw) return;
 
     currentEditId = id;
     currentEditType = 'switch';
-    document.getElementById('switch-form').style.display = 'block';
     document.getElementById('switch-form-title').textContent = 'Edit Switch';
     document.getElementById('switch-id').value = sw.id;
     document.getElementById('switch-id').disabled = true;
@@ -1408,7 +1491,7 @@ function editSwitch(id) {
 }
 
 function cancelSwitch() {
-    document.getElementById('switch-form').style.display = 'none';
+    hideForm('switch-form');
     currentEditId = null;
     currentEditType = null;
 }
@@ -1467,7 +1550,7 @@ function saveSwitch() {
         enabled
     };
 
-    saveConfig().then(success => {
+    return saveConfig().then(success => {
         if (success) {
             cancelSwitch();
             renderSwitches();
@@ -1480,7 +1563,7 @@ function deleteSwitch(id) {
     if (!confirm(`Delete switch '${id}'?`)) return;
 
     delete config.switches[id];
-    saveConfig().then(success => {
+    return saveConfig().then(success => {
         if (success) {
             renderSwitches();
             showNotification('Switch deleted. Click Reload to apply changes.', 'success');
@@ -1497,34 +1580,32 @@ function renderMonitorGroups() {
     const groups = Object.values(config.monitor_groups || {});
 
     if (groups.length === 0) {
-        container.innerHTML = '<p style="text-align: center; color: #999;">No monitor groups configured. Create groups to combine multiple monitors with custom logic.</p>';
+        container.innerHTML = emptyHtml('No safety groups configured. Create groups to combine monitors with their own safety logic.');
         return;
     }
 
-    container.innerHTML = groups.map(group => {
-        let logicText = '';
-        if (group.logic === 'any') {
-            logicText = 'ANY (unsafe if any)';
-        } else if (group.logic === 'all') {
-            logicText = 'ALL (unsafe if all)';
-        } else if (group.logic && group.logic.min_of) {
-            logicText = `MIN ${group.logic.min_of.count} of ${group.members.length}`;
-        }
-
-        return `
-            <div class="list-item">
-                <div class="list-item-info">
-                    <strong>${escapeHtml(group.name)}</strong> (${escapeHtml(group.id)})<br>
-                    Logic: ${logicText}, Members: ${group.members.length}
-                    ${!group.enabled ? '<span style="color: #999;"> [Disabled]</span>' : ''}
-                </div>
-                <div class="list-item-actions">
-                    <button class="btn btn-primary" onclick="editMonitorGroup('${escapeHtml(group.id)}')">Edit</button>
-                    <button class="btn btn-danger" onclick="deleteMonitorGroup('${escapeHtml(group.id)}')">Delete</button>
-                </div>
-            </div>
-        `;
-    }).join('');
+    container.innerHTML = '<table class="wide"><tr><th>Group</th><th>Logic</th><th class="num">Members</th><th>State</th><th></th></tr>' +
+        groups.map(group => {
+            let logicText = '';
+            if (group.logic === 'any') {
+                logicText = 'ANY (unsafe if any)';
+            } else if (group.logic === 'all') {
+                logicText = 'ALL (unsafe if all)';
+            } else if (group.logic && group.logic.min_of) {
+                logicText = `MIN ${group.logic.min_of.count} of ${group.members.length}`;
+            }
+            const id = escapeHtml(group.id);
+            return `<tr${group.enabled ? '' : ' class="off"'}>
+                <td>${escapeHtml(group.name)}<span class="sub">${id}</span></td>
+                <td class="nowrap">${logicText}</td>
+                <td class="num">${group.members.length}</td>
+                <td class="nowrap">${enabledHtml(group.enabled)}</td>
+                <td class="actions">
+                    <button class="tbtn small" onclick="editMonitorGroup('${id}')">Edit</button>
+                    <button class="tbtn small danger" onclick="deleteMonitorGroup('${id}')">Delete</button>
+                </td>
+            </tr>`;
+        }).join('') + '</table>';
 }
 
 function toggleGroupLogicOptions() {
@@ -1533,45 +1614,14 @@ function toggleGroupLogicOptions() {
 }
 
 function populateGroupMembers() {
-    const container = document.getElementById('group-members-container');
-    const mqttMonitors = Object.values(config.mqtt_monitors || {});
-    const alpacaMonitors = Object.values(config.alpaca_monitors || {});
-
-    if (mqttMonitors.length === 0 && alpacaMonitors.length === 0) {
-        container.innerHTML = '<p style="color: #999;">No monitors available. Create MQTT or Alpaca monitors first.</p>';
-        return;
-    }
-
-    let html = '';
-
-    if (mqttMonitors.length > 0) {
-        html += '<div style="margin-bottom: 10px;"><strong>MQTT Monitors:</strong></div>';
-        html += mqttMonitors.map(m => `
-            <label style="display: block; margin: 4px 0;">
-                <input type="checkbox" class="group-member-checkbox" value="${escapeHtml(m.id)}">
-                ${escapeHtml(m.name)} (${escapeHtml(m.id)})
-            </label>
-        `).join('');
-    }
-
-    if (alpacaMonitors.length > 0) {
-        html += '<div style="margin: 10px 0;"><strong>Alpaca Monitors:</strong></div>';
-        html += alpacaMonitors.map(m => `
-            <label style="display: block; margin: 4px 0;">
-                <input type="checkbox" class="group-member-checkbox" value="${escapeHtml(m.id)}">
-                ${escapeHtml(m.name)} (${escapeHtml(m.id)})
-            </label>
-        `).join('');
-    }
-
-    container.innerHTML = html;
+    document.getElementById('group-members-container').innerHTML = monitorCheckListHtml('group-member-checkbox');
 }
 
 function showAddMonitorGroup() {
+    if (!showForm('monitor-group-form')) return;
     currentEditId = null;
     currentEditType = 'monitor-group';
-    document.getElementById('monitor-group-form').style.display = 'block';
-    document.getElementById('monitor-group-form-title').textContent = 'Add Monitor Group';
+    document.getElementById('monitor-group-form-title').textContent = 'Add Safety Group';
     document.getElementById('group-id').value = '';
     document.getElementById('group-id').disabled = false;
     document.getElementById('group-name').value = '';
@@ -1585,13 +1635,13 @@ function showAddMonitorGroup() {
 }
 
 function editMonitorGroup(id) {
+    if (!showForm('monitor-group-form')) return;
     const group = config.monitor_groups[id];
     if (!group) return;
 
     currentEditId = id;
     currentEditType = 'monitor-group';
-    document.getElementById('monitor-group-form').style.display = 'block';
-    document.getElementById('monitor-group-form-title').textContent = 'Edit Monitor Group';
+    document.getElementById('monitor-group-form-title').textContent = 'Edit Safety Group';
     document.getElementById('group-id').value = group.id;
     document.getElementById('group-id').disabled = true;
     document.getElementById('group-name').value = group.name;
@@ -1620,7 +1670,7 @@ function editMonitorGroup(id) {
 }
 
 function cancelMonitorGroup() {
-    document.getElementById('monitor-group-form').style.display = 'none';
+    hideForm('monitor-group-form');
     currentEditId = null;
     currentEditType = null;
 }
@@ -1675,23 +1725,23 @@ function saveMonitorGroup() {
         enabled
     };
 
-    saveConfig().then(success => {
+    return saveConfig().then(success => {
         if (success) {
             cancelMonitorGroup();
             renderMonitorGroups();
-            showNotification('Monitor group saved.', 'success');
+            showNotification('Safety group saved.', 'success');
         }
     });
 }
 
 function deleteMonitorGroup(id) {
-    if (!confirm(`Delete monitor group '${id}'?`)) return;
+    if (!confirm(`Delete safety group '${id}'?`)) return;
 
     delete config.monitor_groups[id];
-    saveConfig().then(success => {
+    return saveConfig().then(success => {
         if (success) {
             renderMonitorGroups();
-            showNotification('Monitor group deleted.', 'success');
+            showNotification('Safety group deleted.', 'success');
         }
     });
 }
@@ -1700,44 +1750,43 @@ function deleteMonitorGroup(id) {
 // Alpaca Discovery
 // ============================================================================
 
+// One Alpaca server: its devices, each with an "Add as Monitor" button
+function discoveredServerHtml(server) {
+    const host = escapeHtml(server.host);
+    const rows = server.devices.map(d => `<tr>
+            <td>${escapeHtml(d.device_name)}</td>
+            <td>${escapeHtml(d.device_type)}</td>
+            <td class="num">${d.device_number}</td>
+            <td class="actions"><button class="tbtn small" onclick="addDiscoveredDevice('${host}', ${server.port}, '${escapeHtml(d.device_type)}', ${d.device_number}, '${escapeHtml(d.device_name)}')">Add as Monitor</button></td>
+        </tr>`).join('');
+    return `<div class="block-head"><strong>${host}:${server.port}</strong></div>` +
+        (server.devices.length > 0
+            ? `<table><tr><th>Device</th><th>Type</th><th class="num">#</th><th></th></tr>${rows}</table>`
+            : emptyHtml('No devices reported'));
+}
+
 async function scanForDevices() {
     const statusEl = document.getElementById('discovery-status');
     const container = document.getElementById('discovered-devices-list');
 
     statusEl.textContent = 'Scanning...';
-    container.innerHTML = '<p style="text-align: center; color: #999;">Scanning network for Alpaca devices...</p>';
+    container.innerHTML = emptyHtml('Scanning network for Alpaca devices...');
 
     try {
         const response = await fetch('/api/discovery/scan');
         const devices = await response.json();
 
-        statusEl.textContent = `Found ${devices.length} device(s)`;
+        statusEl.textContent = `Found ${devices.length} server(s)`;
 
         if (devices.length === 0) {
-            container.innerHTML = '<p style="text-align: center; color: #999;">No Alpaca devices found on the network. Make sure your devices are powered on and connected.</p>';
+            container.innerHTML = emptyHtml('No Alpaca devices found on the network. Make sure your devices are powered on and connected.');
             return;
         }
 
-        container.innerHTML = devices.map(device => {
-            const devicesHtml = device.devices.map(d => `
-                <div style="margin: 5px 0; padding: 5px; background: #f5f5f5; border-radius: 4px;">
-                    <strong>${escapeHtml(d.device_name)}</strong> (${escapeHtml(d.device_type)} #${d.device_number})
-                    <button class="btn btn-primary" style="float: right; font-size: 0.8em; padding: 2px 8px;" onclick="addDiscoveredDevice('${escapeHtml(device.host)}', ${device.port}, '${escapeHtml(d.device_type)}', ${d.device_number}, '${escapeHtml(d.device_name)}')">Add as Monitor</button>
-                </div>
-            `).join('');
-
-            return `
-                <div class="card" style="margin-bottom: 15px;">
-                    <h3>${escapeHtml(device.host)}:${device.port}</h3>
-                    <div style="margin-top: 10px;">
-                        ${device.devices.length > 0 ? devicesHtml : '<p style="color: #999;">No devices reported</p>'}
-                    </div>
-                </div>
-            `;
-        }).join('');
+        container.innerHTML = devices.map(discoveredServerHtml).join('');
     } catch (error) {
         statusEl.textContent = 'Scan failed';
-        container.innerHTML = `<p style="text-align: center; color: #e74c3c;">Failed to scan: ${error.message}</p>`;
+        container.innerHTML = `<p class="err">Failed to scan: ${escapeHtml(error.message)}</p>`;
         console.error('Discovery scan failed:', error);
     }
 }
@@ -1752,7 +1801,7 @@ async function probeHost() {
         return;
     }
 
-    resultEl.innerHTML = '<p style="color: #999;">Probing...</p>';
+    resultEl.innerHTML = emptyHtml('Probing...');
 
     try {
         const response = await fetch('/api/discovery/probe', {
@@ -1762,35 +1811,19 @@ async function probeHost() {
         });
 
         if (!response.ok) {
-            const error = await response.text();
-            resultEl.innerHTML = `<p style="color: #e74c3c;">No Alpaca server found at ${host}:${port}</p>`;
+            resultEl.innerHTML = `<p class="err">No Alpaca server found at ${escapeHtml(host)}:${port}</p>`;
             return;
         }
 
-        const device = await response.json();
-
-        const devicesHtml = device.devices.map(d => `
-            <div style="margin: 5px 0; padding: 5px; background: #f5f5f5; border-radius: 4px;">
-                <strong>${escapeHtml(d.device_name)}</strong> (${escapeHtml(d.device_type)} #${d.device_number})
-                <button class="btn btn-primary" style="float: right; font-size: 0.8em; padding: 2px 8px;" onclick="addDiscoveredDevice('${escapeHtml(device.host)}', ${device.port}, '${escapeHtml(d.device_type)}', ${d.device_number}, '${escapeHtml(d.device_name)}')">Add as Monitor</button>
-            </div>
-        `).join('');
-
-        resultEl.innerHTML = `
-            <div class="card" style="background: #e8f5e9;">
-                <h3>Found Alpaca Server at ${escapeHtml(device.host)}:${device.port}</h3>
-                <div style="margin-top: 10px;">
-                    ${device.devices.length > 0 ? devicesHtml : '<p style="color: #999;">No devices reported</p>'}
-                </div>
-            </div>
-        `;
+        resultEl.innerHTML = discoveredServerHtml(await response.json());
     } catch (error) {
-        resultEl.innerHTML = `<p style="color: #e74c3c;">Probe failed: ${error.message}</p>`;
+        resultEl.innerHTML = `<p class="err">Probe failed: ${escapeHtml(error.message)}</p>`;
         console.error('Probe failed:', error);
     }
 }
 
 function addDiscoveredDevice(host, port, deviceType, deviceNumber, deviceName) {
+    if (!showForm('alpaca-monitor-form')) return;
     // Generate a unique ID from the device info
     const id = `${deviceType.toLowerCase()}-${host.replace(/\./g, '-')}-${deviceNumber}`;
     const name = `${deviceName} (${host})`;
@@ -1798,7 +1831,6 @@ function addDiscoveredDevice(host, port, deviceType, deviceNumber, deviceName) {
     // Pre-fill the Alpaca monitor form
     currentEditId = null;
     currentEditType = 'alpaca-monitor';
-    document.getElementById('alpaca-monitor-form').style.display = 'block';
     document.getElementById('alpaca-monitor-id').value = id;
     document.getElementById('alpaca-monitor-id').disabled = false;
     document.getElementById('alpaca-monitor-name').value = name;

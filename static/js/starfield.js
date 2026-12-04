@@ -11,7 +11,7 @@ class StarfieldBackground {
             numStars: options.numStars || 55,
             minSize: options.minSize || 0.4,
             maxSize: options.maxSize || 1.0,
-            gradient: options.gradient || 'linear-gradient(135deg, #070F12 0%, #0C0F1A 100%)'
+            gradient: options.gradient || 'linear-gradient(160deg, #1a1a2e 0%, #121226 100%)'
         };
         this.stars = [];
 

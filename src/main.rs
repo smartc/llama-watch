@@ -2,6 +2,7 @@ mod alpaca;
 mod config;
 mod logging;
 mod monitors;
+mod safety_broadcast;
 mod switches;
 mod web;
 mod weather;
@@ -15,13 +16,14 @@ use tracing::{error, info, warn};
 use tracing_subscriber;
 
 use alpaca::discovery::DiscoveryService;
-use alpaca::safety_monitor::{AppState, SafetyMonitor};
+use alpaca::safety_monitor::{overall_is_safe, AppState, SafetyMonitor};
 use alpaca::observing_conditions::ObservingConditionsAppState;
 use alpaca::management::ManagementState;
 use alpaca::{SwitchDevice, SwitchAppState};
 use config::load_config;
 use logging::DebugLogger;
 use monitors::MonitorState;
+use safety_broadcast::SafetyBroadcaster;
 use switches::SwitchManager;
 use weather::{TempestListener, WeatherDataAccessor, WeatherService, WeatherStore};
 use web::handlers::WebState;
@@ -169,18 +171,35 @@ async fn main() -> Result<()> {
         weather: weather_service.clone(),
     });
 
+    // Broadcast the overall safety state over UDP for the ROR controller
+    // (idle until enabled in config)
+    SafetyBroadcaster::new(
+        shared_config.clone(),
+        shared_monitor_state.clone(),
+        shared_weather_monitors.clone(),
+    )
+    .spawn();
+
     // Start periodic status logging task
     let periodic_monitor_state = shared_monitor_state.clone();
+    let periodic_weather_monitors = shared_weather_monitors.clone();
     let periodic_logger = debug_logger.clone();
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(tokio::time::Duration::from_secs(30));
         loop {
             interval.tick().await;
 
+            // Same overall state as IsSafe, with weather monitors in the listing
             let monitor_state = periodic_monitor_state.read().await;
-            let statuses = monitor_state.get_all_statuses();
-            let is_safe = monitor_state.is_safe();
+            let mut statuses = monitor_state.get_all_statuses();
+            let is_safe = overall_is_safe(&monitor_state, &periodic_weather_monitors).await;
             drop(monitor_state);
+            let mut weather_statuses: Vec<_> = periodic_weather_monitors.read().await
+                .get_all_statuses().await
+                .into_iter()
+                .collect();
+            weather_statuses.sort_by_key(|(device_number, _)| *device_number);
+            statuses.extend(weather_statuses.iter().map(|(n, status)| status.to_monitor_status(*n)));
 
             // Log state changes and periodic status
             if let Err(e) = periodic_logger.check_overall_state_change(is_safe, &statuses) {
