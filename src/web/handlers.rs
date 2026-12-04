@@ -156,6 +156,7 @@ pub async fn get_status(
     };
 
     Json(serde_json::json!({
+        "version": env!("CARGO_PKG_VERSION"),
         "is_safe": is_safe,
         "is_connected": is_connected,
         "monitors": statuses,
