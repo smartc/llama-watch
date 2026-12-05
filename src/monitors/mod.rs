@@ -363,3 +363,118 @@ impl MonitorState {
     }
 
 }
+
+/// Record a failed read: a lost connection, a failed poll or a payload that
+/// can't be read. Wi-Fi sensors drop off for a few seconds now and then, so
+/// while the last good reading is younger than `timeout_seconds` the monitor
+/// keeps its committed state and shows the failure as a warning; `get_status`
+/// turns it UNSAFE once the reading is older than the timeout. Before the first
+/// reading, or with the timeout off (`timeout_seconds <= 0`), there is nothing
+/// to hold and it is UNSAFE at once.
+///
+/// Returns true when the failure is being held (not yet unsafe).
+pub(crate) fn record_read_failure(
+    s: &mut MonitorStatus,
+    error: String,
+    timeout_seconds: i64,
+    now: chrono::DateTime<chrono::Utc>,
+) -> bool {
+    let within_timeout = timeout_seconds > 0
+        && s.last_update
+            .is_some_and(|last| now.signed_duration_since(last).num_seconds() <= timeout_seconds);
+    if within_timeout {
+        s.warning = Some(error);
+        true
+    } else {
+        s.error = Some(error);
+        s.is_safe = false;
+        s.warning = None;
+        false
+    }
+}
+
+/// The error a monitor shows once its last reading is older than its timeout,
+/// with the last read failure (if any) so the log says why data stopped.
+pub(crate) fn timeout_error(elapsed_seconds: i64, timeout_seconds: i64, warning: Option<&str>) -> String {
+    let mut error = format!(
+        "Timeout: No data received for {} seconds (timeout: {}s)",
+        elapsed_seconds, timeout_seconds
+    );
+    if let Some(warning) = warning {
+        error.push_str(&format!("; last error: {}", warning));
+    }
+    error
+}
+
+#[cfg(test)]
+mod read_failure_tests {
+    use super::*;
+    use chrono::{Duration, Utc};
+
+    fn status(is_safe: bool, last_update: Option<chrono::DateTime<Utc>>) -> MonitorStatus {
+        MonitorStatus {
+            id: "m".into(),
+            name: "m".into(),
+            monitor_type: "MQTT".into(),
+            is_safe,
+            current_value: last_update.map(|_| 0.0),
+            threshold: 0.0,
+            last_update,
+            error: None,
+            raw_payload: None,
+            enabled: true,
+            hold_time_seconds: 60,
+            pending_is_safe: None,
+            pending_since: None,
+            include_in_safety: true,
+            warning: None,
+        }
+    }
+
+    #[test]
+    fn brief_failure_keeps_safe_state() {
+        let now = Utc::now();
+        let mut s = status(true, Some(now - Duration::seconds(10)));
+        assert!(record_read_failure(&mut s, "connection reset".into(), 300, now));
+        assert!(s.is_safe);
+        assert!(s.error.is_none());
+        assert_eq!(s.warning.as_deref(), Some("connection reset"));
+    }
+
+    #[test]
+    fn failure_after_timeout_is_unsafe() {
+        let now = Utc::now();
+        let mut s = status(true, Some(now - Duration::seconds(301)));
+        assert!(!record_read_failure(&mut s, "connection reset".into(), 300, now));
+        assert!(!s.is_safe);
+        assert_eq!(s.error.as_deref(), Some("connection reset"));
+    }
+
+    #[test]
+    fn failure_before_first_reading_is_unsafe() {
+        let now = Utc::now();
+        let mut s = status(false, None);
+        assert!(!record_read_failure(&mut s, "refused".into(), 300, now));
+        assert!(!s.is_safe);
+        assert!(s.error.is_some());
+    }
+
+    #[test]
+    fn failure_with_timeout_off_is_unsafe() {
+        let now = Utc::now();
+        for timeout in [0, -1] {
+            let mut s = status(true, Some(now));
+            assert!(!record_read_failure(&mut s, "refused".into(), timeout, now));
+            assert!(!s.is_safe);
+        }
+    }
+
+    #[test]
+    fn timeout_error_names_last_failure() {
+        assert_eq!(
+            timeout_error(312, 300, Some("refused")),
+            "Timeout: No data received for 312 seconds (timeout: 300s); last error: refused"
+        );
+        assert_eq!(timeout_error(312, 300, None), "Timeout: No data received for 312 seconds (timeout: 300s)");
+    }
+}

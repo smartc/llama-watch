@@ -359,6 +359,7 @@ mod tests {
             pending_is_safe: None,
             pending_since: None,
             include_in_safety: true,
+warning: None,
         }
     }
 

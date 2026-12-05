@@ -117,6 +117,7 @@ pub async fn get_status(
                 pending_is_safe: None,
                 pending_since: None,
                 include_in_safety: mqtt_config.include_in_safety,
+                warning: None,
             });
             active_ids.insert(id.clone());
         }
@@ -140,6 +141,7 @@ pub async fn get_status(
                 pending_is_safe: None,
                 pending_since: None,
                 include_in_safety: alpaca_config.include_in_safety,
+                warning: None,
             });
         }
     }

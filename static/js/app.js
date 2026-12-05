@@ -517,8 +517,10 @@ function monitorRowHtml(m) {
     const value = m.current_value !== null && m.current_value !== undefined ? m.current_value.toFixed(2) : '&ndash;';
     const payloadTitle = m.raw_payload ? ` title="Raw payload: ${escapeHtml(m.raw_payload)}"` : '';
     const notSeen = m.enabled && !m.last_update && m.current_value == null;
-    const errorHtml = m.error && m.enabled
-        ? `<span class="sub${notSeen ? '' : ' err'}">${escapeHtml(m.error)}</span>`
+    // A warning is a read failure the monitor rides out on its last reading until its timeout
+    const errorHtml = !m.enabled ? ''
+        : m.error ? `<span class="sub${notSeen ? '' : ' err'}">${escapeHtml(m.error)}</span>`
+        : m.warning ? `<span class="sub" title="Holding the last reading until the timeout">Holding last reading: ${escapeHtml(m.warning)}</span>`
         : '';
     const id = escapeHtml(m.id);
     return `<tr${m.enabled ? '' : ' class="off"'}>` +

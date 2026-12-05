@@ -4,7 +4,7 @@ use reqwest::Client;
 use serde_json::Value;
 use std::{collections::HashMap, sync::Arc, time::Duration};
 use tokio::task::JoinHandle;
-use tracing::{error, info};
+use tracing::{error, info, warn};
 
 use crate::{
     alpaca::models::AlpacaResponse,
@@ -39,6 +39,7 @@ impl AlpacaMonitor {
             pending_is_safe: None,
             pending_since: None,
             include_in_safety: config.include_in_safety,
+            warning: None,
         }));
 
         Self {
@@ -86,11 +87,12 @@ impl AlpacaMonitor {
                 let elapsed = now.signed_duration_since(last_update);
                 if elapsed.num_seconds() > self.config.timeout_seconds {
                     status.is_safe = false;
-                    status.error = Some(format!(
-                        "Timeout: No data received for {} seconds (timeout: {}s)",
+                    status.error = Some(super::timeout_error(
                         elapsed.num_seconds(),
-                        self.config.timeout_seconds
+                        self.config.timeout_seconds,
+                        status.warning.as_deref(),
                     ));
+                    status.warning = None;
                 }
             } else {
                 // No data ever received
@@ -123,6 +125,7 @@ impl AlpacaMonitor {
                         s.current_value = Some(value);
                         s.last_update = Some(now);
                         s.error = None;
+                        s.warning = None;
 
                         // Safety state logic with hold time
                         if config.hold_time_seconds == 0 || is_initial_reading {
@@ -171,10 +174,17 @@ impl AlpacaMonitor {
                         );
                     }
                     Err(e) => {
-                        error!("Alpaca monitor '{}' error: {}", config.name, e);
-                        let mut s = status.write();
-                        s.error = Some(e.to_string());
-                        s.is_safe = false;
+                        let held = super::record_read_failure(
+                            &mut status.write(),
+                            format!("{:#}", e),
+                            config.timeout_seconds,
+                            chrono::Utc::now(),
+                        );
+                        if held {
+                            warn!("Alpaca monitor '{}' error (holding last reading until timeout): {:#}", config.name, e);
+                        } else {
+                            error!("Alpaca monitor '{}' error: {:#}", config.name, e);
+                        }
                     }
                 }
 

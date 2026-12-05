@@ -261,6 +261,7 @@ impl DebugLogger {
 
             let error_str = status.error.as_ref()
                 .map(|e| format!(", error={}", e))
+                .or_else(|| status.warning.as_ref().map(|w| format!(", holding last reading: {}", w)))
                 .unwrap_or_default();
 
             let raw_str = status.raw_payload.as_ref()
@@ -329,6 +330,7 @@ impl DebugLogger {
 
             let error_str = status.error.as_ref()
                 .map(|e| format!(", error={}", e))
+                .or_else(|| status.warning.as_ref().map(|w| format!(", holding last reading: {}", w)))
                 .unwrap_or_default();
 
             let raw_str = status.raw_payload.as_ref()

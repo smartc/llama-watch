@@ -166,6 +166,12 @@ sources have reported), so a restart doesn't sit UNSAFE for the hold time; only 
 
 **Timeout handling:** If a monitor doesn't receive data within `timeout_seconds`, it's marked UNSAFE with an error.
 
+**Read failures:** a lost MQTT connection, a failed Alpaca poll or an unreadable MQTT payload doesn't flip an MQTT or
+Alpaca monitor UNSAFE while its last good reading is younger than `timeout_seconds` (Wi-Fi sensors drop off briefly):
+it keeps its committed state and shows the failure in `MonitorStatus.warning` (no effect on safety), and the timeout
+turns it UNSAFE if data stays missing (`monitors::record_read_failure`). Before the first reading, or with the timeout
+off (`<= 0`), a failure is UNSAFE at once.
+
 ### Monitor Reload Behavior
 
 When configuration is reloaded (`/reload` endpoint):
