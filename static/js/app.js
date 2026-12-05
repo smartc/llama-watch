@@ -373,16 +373,43 @@ async function saveConfig() {
 // Refresh status: the page's one poll. Fetches monitor, group and weather status
 // together, then fills the status bar and the Status tab.
 let statusRefreshing = false;
+let statusRefreshQueued = false;
+// Changes made from the Status page (toggles, connect). While one is in flight, or if
+// one started after a poll began, that poll's data may predate it, so it isn't drawn
+// (it would flip a toggle back); a fresh poll runs once the change has finished.
+let statusChanges = 0;
+let pendingChanges = 0;
+
+async function changeThenRefresh(change) {
+    pendingChanges++;
+    statusChanges++;
+    try {
+        return await change();
+    } finally {
+        pendingChanges--;
+        statusChanges++;
+        refreshStatus();
+    }
+}
 
 async function refreshStatus() {
-    if (statusRefreshing) return;
+    if (statusRefreshing || pendingChanges > 0) {
+        statusRefreshQueued = true;  // run again when the current poll or change is done
+        return;
+    }
     statusRefreshing = true;
+    statusRefreshQueued = false;
+    const changesAtStart = statusChanges;
     try {
         const [status, groupStatuses, weatherStatuses] = await Promise.all([
             fetch('/api/status').then(r => r.json()),
             fetch('/api/groups/status').then(r => r.ok ? r.json() : []).catch(() => []),
             fetch('/api/weather/status').then(r => r.ok ? r.json() : []).catch(() => [])
         ]);
+        if (statusChanges !== changesAtStart) {
+            statusRefreshQueued = true;  // a change was made meanwhile: fetch again
+            return;
+        }
 
         renderStatusBar(status, groupStatuses, weatherStatuses);
         renderAscomStatus(status);
@@ -397,6 +424,7 @@ async function refreshStatus() {
         err.hidden = false;
     } finally {
         statusRefreshing = false;
+        if (statusRefreshQueued && pendingChanges === 0) refreshStatus();
     }
 }
 
@@ -549,56 +577,58 @@ function renderAll() {
 
 // Toggle monitor enabled/disabled
 async function toggleMonitor(id, monitorType, enabled) {
-    const endpoint = monitorType === 'MQTT'
-        ? `/api/monitors/mqtt/${id}/toggle`
-        : `/api/monitors/alpaca/${id}/toggle`;
+    return changeThenRefresh(async () => {
+        const endpoint = monitorType === 'MQTT'
+            ? `/api/monitors/mqtt/${id}/toggle`
+            : `/api/monitors/alpaca/${id}/toggle`;
 
-    try {
-        const response = await fetch(endpoint, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ enabled })
-        });
+        try {
+            const response = await fetch(endpoint, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ enabled })
+            });
 
-        if (response.ok) {
-            showNotification(`Monitor ${enabled ? 'enabled' : 'disabled'} successfully`, 'success');
-            await loadConfig();  // Reload config to update UI
-            await refreshStatus(); // Refresh status immediately
-        } else {
-            const error = await response.text();
-            showNotification(`Failed to toggle monitor: ${error}`, 'error');
+            if (response.ok) {
+                showNotification(`Monitor ${enabled ? 'enabled' : 'disabled'} successfully`, 'success');
+                await loadConfig();  // the config tables show the new state; changeThenRefresh redraws the status
+            } else {
+                const error = await response.text();
+                showNotification(`Failed to toggle monitor: ${error}`, 'error');
+            }
+        } catch (error) {
+            showNotification('Failed to toggle monitor', 'error');
+            console.error(error);
         }
-    } catch (error) {
-        showNotification('Failed to toggle monitor', 'error');
-        console.error(error);
-    }
+    });
 }
 
 // Toggle monitor include_in_safety (separate from enabled)
 async function toggleMonitorSafety(id, monitorType, includeInSafety) {
-    const endpoint = monitorType === 'MQTT'
-        ? `/api/monitors/mqtt/${id}/toggle-safety`
-        : `/api/monitors/alpaca/${id}/toggle-safety`;
+    return changeThenRefresh(async () => {
+        const endpoint = monitorType === 'MQTT'
+            ? `/api/monitors/mqtt/${id}/toggle-safety`
+            : `/api/monitors/alpaca/${id}/toggle-safety`;
 
-    try {
-        const response = await fetch(endpoint, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ include_in_safety: includeInSafety })
-        });
+        try {
+            const response = await fetch(endpoint, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ include_in_safety: includeInSafety })
+            });
 
-        if (response.ok) {
-            showNotification(`Monitor safety inclusion ${includeInSafety ? 'enabled' : 'disabled'}`, 'success');
-            await loadConfig();  // Reload config to update UI
-            await refreshStatus(); // Refresh status immediately
-        } else {
-            const error = await response.text();
-            showNotification(`Failed to toggle safety inclusion: ${error}`, 'error');
+            if (response.ok) {
+                showNotification(`Monitor safety inclusion ${includeInSafety ? 'enabled' : 'disabled'}`, 'success');
+                await loadConfig();  // the config tables show the new state; changeThenRefresh redraws the status
+            } else {
+                const error = await response.text();
+                showNotification(`Failed to toggle safety inclusion: ${error}`, 'error');
+            }
+        } catch (error) {
+            showNotification('Failed to toggle safety inclusion', 'error');
+            console.error(error);
         }
-    } catch (error) {
-        showNotification('Failed to toggle safety inclusion', 'error');
-        console.error(error);
-    }
+    });
 }
 
 // MQTT Servers
@@ -1205,29 +1235,30 @@ async function autoConnectDevices() {
 
 // Toggle ASCOM connection state
 async function toggleConnection() {
-    try {
-        // Get current state from the button text
-        const connectionBtn = document.getElementById('connection-toggle-btn');
-        const isCurrentlyConnected = connectionBtn.textContent === 'Disconnect';
-        const newState = !isCurrentlyConnected;
+    return changeThenRefresh(async () => {
+        try {
+            // Get current state from the button text
+            const connectionBtn = document.getElementById('connection-toggle-btn');
+            const isCurrentlyConnected = connectionBtn.textContent === 'Disconnect';
+            const newState = !isCurrentlyConnected;
 
-        const response = await fetch('/api/v1/safetymonitor/0/connected', {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-            body: `Connected=${newState}`
-        });
+            const response = await fetch('/api/v1/safetymonitor/0/connected', {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                body: `Connected=${newState}`
+            });
 
-        if (response.ok) {
-            showNotification(`ASCOM device ${newState ? 'connected' : 'disconnected'}`, 'success');
-            await refreshStatus();
-        } else {
-            const error = await response.text();
-            showNotification(`Failed to toggle connection: ${error}`, 'error');
+            if (response.ok) {
+                showNotification(`ASCOM device ${newState ? 'connected' : 'disconnected'}`, 'success');
+            } else {
+                const error = await response.text();
+                showNotification(`Failed to toggle connection: ${error}`, 'error');
+            }
+        } catch (error) {
+            showNotification('Failed to toggle connection', 'error');
+            console.error(error);
         }
-    } catch (error) {
-        showNotification('Failed to toggle connection', 'error');
-        console.error(error);
-    }
+    });
 }
 
 // Utilities

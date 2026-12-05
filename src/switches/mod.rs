@@ -25,6 +25,9 @@ struct SwitchInternalState {
     pending_since: Option<DateTime<Utc>>,
     /// Last evaluation time
     last_update: Option<DateTime<Utc>>,
+    /// Every enabled source has reported at least once. Until then the switch follows
+    /// its sources without a hold time, so its first real reading is committed at once.
+    has_reading: bool,
     /// Error message if any
     error: Option<String>,
 }
@@ -37,6 +40,7 @@ impl SwitchInternalState {
             pending_is_triggered: None,
             pending_since: None,
             last_update: None,
+            has_reading: false,
             error: None,
         }
     }
@@ -80,7 +84,7 @@ impl SwitchManager {
     /// Reload switches from new configuration, preserving state where possible
     pub fn reload(&mut self, config: &AppConfig) {
         // Save current states
-        let old_states: HashMap<String, (bool, Option<bool>, Option<DateTime<Utc>>)> = self
+        let old_states: HashMap<String, (bool, Option<bool>, Option<DateTime<Utc>>, bool)> = self
             .switches
             .iter()
             .map(|(id, state)| {
@@ -90,6 +94,7 @@ impl SwitchManager {
                         state.is_triggered,
                         state.pending_is_triggered,
                         state.pending_since,
+                        state.has_reading,
                     ),
                 )
             })
@@ -103,10 +108,11 @@ impl SwitchManager {
                 let mut state = SwitchInternalState::new(switch_config.clone());
 
                 // Restore previous state if this switch existed before
-                if let Some((is_triggered, pending, pending_since)) = old_states.get(id) {
+                if let Some((is_triggered, pending, pending_since, has_reading)) = old_states.get(id) {
                     state.is_triggered = *is_triggered;
                     state.pending_is_triggered = *pending;
                     state.pending_since = *pending_since;
+                    state.has_reading = *has_reading;
                 }
 
                 self.switches.insert(id.clone(), state);
@@ -142,6 +148,7 @@ impl SwitchManager {
         let mut source_states = Vec::new();
         let mut source_triggered_values = Vec::new();
         let mut errors = Vec::new();
+        let mut all_sources_reported = true;
 
         // Gather state from each source
         for source_id in &config.sources {
@@ -190,6 +197,9 @@ impl SwitchManager {
 
                 if monitor_status.enabled {
                     source_triggered_values.push(is_triggered);
+                    if monitor_status.last_update.is_none() {
+                        all_sources_reported = false;
+                    }
                 }
             } else {
                 // Source not found
@@ -210,8 +220,18 @@ impl SwitchManager {
         // Apply the aggregation logic
         let new_triggered = config.logic.evaluate(&source_triggered_values);
 
+        // Until every source has reported, follow the sources without a hold time;
+        // the first complete reading is committed at once, whichever way it goes
+        if !switch_state.has_reading {
+            switch_state.is_triggered = new_triggered;
+            switch_state.pending_is_triggered = None;
+            switch_state.pending_since = None;
+            if all_sources_reported {
+                switch_state.has_reading = true;
+                debug!("Switch '{}' first reading: triggered={}", config.id, new_triggered);
+            }
         // Handle hold time for state transitions
-        if new_triggered != switch_state.is_triggered {
+        } else if new_triggered != switch_state.is_triggered {
             // State wants to change
             if switch_state.pending_is_triggered == Some(new_triggered) {
                 // Already pending this change, check if hold time has elapsed
@@ -303,3 +323,74 @@ impl SwitchManager {
 }
 
 pub type SharedSwitchManager = Arc<RwLock<SwitchManager>>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::models::{MonitorStatus, SwitchLogic};
+    use chrono::Duration;
+
+    fn switch(hold_time_seconds: u64) -> SwitchInternalState {
+        SwitchInternalState::new(SwitchConfig {
+            id: "cloudy".to_string(),
+            name: "Is Cloudy".to_string(),
+            description: None,
+            sources: vec!["a".to_string(), "b".to_string()],
+            logic: SwitchLogic::Any,
+            timeout_seconds: -1,
+            hold_time_seconds,
+            enabled: true,
+        })
+    }
+
+    fn source(id: &str, is_safe: bool, reported: Option<DateTime<Utc>>) -> MonitorStatus {
+        MonitorStatus {
+            id: id.to_string(),
+            name: id.to_string(),
+            monitor_type: "MQTT".to_string(),
+            is_safe,
+            current_value: reported.map(|_| 1.0),
+            threshold: 0.0,
+            last_update: reported,
+            error: None,
+            raw_payload: None,
+            enabled: true,
+            hold_time_seconds: 0,
+            pending_is_safe: None,
+            pending_since: None,
+            include_in_safety: true,
+        }
+    }
+
+    #[test]
+    fn first_complete_reading_skips_the_hold_time() {
+        let now = Utc::now();
+        let mut state = switch(300);
+
+        // One source still waiting: follows the sources, no hold, not yet "read"
+        let partial = [source("a", false, Some(now)), source("b", false, None)];
+        assert!(SwitchManager::evaluate_switch(&mut state, &partial, now).is_triggered);
+        assert!(!state.has_reading);
+
+        // Both reported and both safe: committed at once
+        let clear = [source("a", true, Some(now)), source("b", true, Some(now))];
+        assert!(!SwitchManager::evaluate_switch(&mut state, &clear, now).is_triggered);
+        assert!(state.has_reading && state.pending_is_triggered.is_none());
+
+        // After that, a change waits for the hold time
+        let cloudy = [source("a", false, Some(now)), source("b", true, Some(now))];
+        assert!(!SwitchManager::evaluate_switch(&mut state, &cloudy, now).is_triggered);
+        assert_eq!(state.pending_is_triggered, Some(true));
+        let later = now + Duration::seconds(301);
+        assert!(SwitchManager::evaluate_switch(&mut state, &cloudy, later).is_triggered);
+    }
+
+    #[test]
+    fn first_triggered_reading_is_committed_too() {
+        let now = Utc::now();
+        let mut state = switch(300);
+        let cloudy = [source("a", false, Some(now)), source("b", true, Some(now))];
+        assert!(SwitchManager::evaluate_switch(&mut state, &cloudy, now).is_triggered);
+        assert!(state.has_reading && state.pending_is_triggered.is_none());
+    }
+}

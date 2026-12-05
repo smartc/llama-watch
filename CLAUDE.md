@@ -161,6 +161,8 @@ The `MonitorState::is_safe()` method implements complex logic to handle initiali
    - ONE unsafe monitor → entire system UNSAFE
 
 **Hold time feature:** Monitors can specify `hold_time_seconds` to prevent state flapping. The pending state must persist for the hold time before the transition is committed.
+A monitor's first reading is committed immediately, safe or unsafe (MQTT, Alpaca and weather monitors; a switch once all its
+sources have reported), so a restart doesn't sit UNSAFE for the hold time; only later changes wait.
 
 **Timeout handling:** If a monitor doesn't receive data within `timeout_seconds`, it's marked UNSAFE with an error.
 
@@ -328,7 +330,8 @@ The aggregate device and individual weather sources can optionally enable safety
 
 When enabled, weather thresholds are evaluated by `WeatherMonitorManager` and contribute to overall safety status.
 A configured threshold with no data for its property, or data older than its timeout, is UNSAFE immediately
-(bypassing hold time). New monitors start UNSAFE; on config changes monitors keep their committed state.
+(bypassing hold time). New monitors start UNSAFE and commit their first complete reading immediately (`apply_evaluation`); on config changes
+monitors keep their committed state and hold time.
 
 ### Config Migration
 
@@ -353,6 +356,8 @@ Delete, and `Label: Enabled/Disabled` toggles. The starfield background is Llama
   the state word comes from CSS (`data-on` / `data-off` override Enabled / Disabled), so it follows the checkbox however it is set
 - `refreshStatus()` is the page's only status poll (5 s): it fetches `/api/status`, `/api/groups/status` and `/api/weather/status`
   and renders the status bar and the Status tab. `/api/status` also returns the `version` shown under the title
+- Actions on the Status page (Run / Safety toggles, Connect) go through `changeThenRefresh(fn)`: polls that overlap a
+  change aren't drawn (their data may predate it and would flip a toggle back), and a fresh poll runs when it finishes
 - Navigation: three pages (`PAGES` in `app.js`): **Status**, **Data Sources** (sub-tabs MQTT, Alpaca, Weather) and
   **Settings** (General, Safety Groups, ASCOM Switches, UDP Broadcast). Markup is `#page-<page>` containing `.tabs` and
   `#tab-<tab>`; `switchTab(name)` takes a page or a tab, the URL hash holds the tab, and each page remembers its last tab.
