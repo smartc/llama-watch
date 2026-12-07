@@ -32,6 +32,7 @@ impl MqttMonitor {
             pending_is_safe: None,
             pending_since: None,
             include_in_safety: config.include_in_safety,
+            warning: None,
         }));
 
         Self {
@@ -79,11 +80,12 @@ impl MqttMonitor {
                 let elapsed = now.signed_duration_since(last_update);
                 if elapsed.num_seconds() > self.config.timeout_seconds {
                     status.is_safe = false;
-                    status.error = Some(format!(
-                        "Timeout: No data received for {} seconds (timeout: {}s)",
+                    status.error = Some(super::timeout_error(
                         elapsed.num_seconds(),
-                        self.config.timeout_seconds
+                        self.config.timeout_seconds,
+                        status.warning.as_deref(),
                     ));
+                    status.warning = None;
                 }
             } else {
                 // No data ever received
@@ -114,11 +116,16 @@ impl MqttMonitor {
                 )
                 .await
                 {
-                    error!("MQTT monitor '{}' error: {}", config.name, e);
-                    {
-                        let mut s = status.write();
-                        s.error = Some(e.to_string());
-                        s.is_safe = false;
+                    let held = super::record_read_failure(
+                        &mut status.write(),
+                        e.to_string(),
+                        config.timeout_seconds,
+                        chrono::Utc::now(),
+                    );
+                    if held {
+                        warn!("MQTT monitor '{}' error (holding last reading until timeout): {}", config.name, e);
+                    } else {
+                        error!("MQTT monitor '{}' error: {}", config.name, e);
                     }
                 }
 
@@ -181,6 +188,7 @@ impl MqttMonitor {
                                 s.current_value = Some(value);
                                 s.last_update = Some(now);
                                 s.error = None;
+                                s.warning = None;
                                 s.raw_payload = Some(payload.clone());
 
                                 // Safety state logic with hold time
@@ -230,15 +238,21 @@ impl MqttMonitor {
                                 );
                             }
                             Err(e) => {
+                                // An unreadable payload is no reading: hold the last
+                                // good one and let the timeout decide (a device coming
+                                // back online may publish a status message first).
                                 warn!(
                                     "MQTT monitor '{}' failed to process message: {}",
                                     config.name, e
                                 );
                                 let mut s = status.write();
-                                s.error = Some(e.to_string());
-                                s.is_safe = false;
-                                s.last_update = Some(chrono::Utc::now());
                                 s.raw_payload = Some(payload.clone());
+                                super::record_read_failure(
+                                    &mut s,
+                                    e.to_string(),
+                                    config.timeout_seconds,
+                                    chrono::Utc::now(),
+                                );
                             }
                         }
                     }

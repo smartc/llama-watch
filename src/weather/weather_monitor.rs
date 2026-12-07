@@ -59,6 +59,7 @@ impl WeatherMonitorStatus {
             pending_is_safe: self.pending_is_safe,
             pending_since: self.pending_since,
             include_in_safety: true,
+            warning: None,
         }
     }
 }

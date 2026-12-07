@@ -480,6 +480,10 @@ pub struct MonitorStatus {
     pub pending_is_safe: Option<bool>,
     pub pending_since: Option<chrono::DateTime<chrono::Utc>>,
     pub include_in_safety: bool,
+    /// The last failed read (connection lost, poll failed, unreadable payload) while the
+    /// monitor holds its last good reading. Does not affect safety; `error` does.
+    #[serde(default)]
+    pub warning: Option<String>,
 }
 
 // Weather source configuration. Each source can also be served as its own
