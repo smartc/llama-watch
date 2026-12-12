@@ -1038,7 +1038,7 @@ async function loadAlpacaSwitches(selectedId) {
             headers: {'Content-Type': 'application/json'},
             body: JSON.stringify({host, port, device_number})
         });
-        if (!response.ok) throw new Error(await response.text());
+        if (!response.ok) throw new Error((await response.text()) || `HTTP ${response.status}`);
         alpacaSwitches = await response.json();
     } catch (error) {
         info.textContent = `Couldn't read the switch list (${error.message}). Switch ${keep} will be read.`;
