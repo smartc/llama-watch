@@ -61,7 +61,14 @@ pub struct AlpacaMonitorConfig {
     pub port: u16,
     pub device_type: String, // e.g., "safetymonitor", "switch", etc.
     pub device_number: u32,
-    pub property: String, // e.g., "issafe", custom property path
+    /// Property to read, e.g. "cloudcover". Optional for safety monitors
+    /// (defaults to "issafe") and ignored for switches, which read
+    /// GetSwitchValue for `switch_id`.
+    #[serde(default)]
+    pub property: String,
+    /// Switch devices: which switch (Id) to read. Defaults to 0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub switch_id: Option<u32>,
     pub threshold: f64,
     pub operator: ComparisonOperator,
     pub safe_when_true: bool,
@@ -73,6 +80,23 @@ pub struct AlpacaMonitorConfig {
     pub enabled: bool, // If false, monitor is ignored
     #[serde(default = "default_include_in_safety")]
     pub include_in_safety: bool, // Include this monitor in overall safety evaluation (default true)
+}
+
+impl AlpacaMonitorConfig {
+    /// The Alpaca method to call and any extra query parameters, from the device type.
+    pub fn request(&self) -> Result<(String, Vec<(String, String)>), String> {
+        match self.device_type.to_lowercase().as_str() {
+            "switch" => Ok((
+                "getswitchvalue".to_string(),
+                vec![("Id".to_string(), self.switch_id.unwrap_or(0).to_string())],
+            )),
+            "safetymonitor" if self.property.trim().is_empty() => Ok(("issafe".to_string(), vec![])),
+            _ if self.property.trim().is_empty() => {
+                Err(format!("No property set for {} device", self.device_type))
+            }
+            _ => Ok((self.property.trim().to_lowercase(), vec![])),
+        }
+    }
 }
 
 fn default_timeout() -> i64 {
@@ -873,6 +897,37 @@ mod tests {
             "monitor_groups": {},
             "server_port": 8080
         })).unwrap()
+    }
+
+    fn alpaca_monitor(device_type: &str, property: &str, switch_id: Option<u32>) -> AlpacaMonitorConfig {
+        let mut v = serde_json::json!({
+            "id": "m", "name": "m", "host": "h", "port": 11111, "device_type": device_type,
+            "device_number": 0, "threshold": 0.0, "operator": "equal", "safe_when_true": true
+        });
+        if !property.is_empty() { v["property"] = property.into(); }
+        if let Some(i) = switch_id { v["switch_id"] = i.into(); }
+        serde_json::from_value(v).unwrap()
+    }
+
+    #[test]
+    fn alpaca_switch_reads_getswitchvalue_for_its_id() {
+        let (m, q) = alpaca_monitor("switch", "", Some(1)).request().unwrap();
+        assert_eq!(m, "getswitchvalue");
+        assert_eq!(q, vec![("Id".to_string(), "1".to_string())]);
+        // Older configs: the property is ignored and switch 0 is read.
+        let (m, q) = alpaca_monitor("Switch", "iscloudy", None).request().unwrap();
+        assert_eq!(m, "getswitchvalue");
+        assert_eq!(q[0].1, "0");
+    }
+
+    #[test]
+    fn alpaca_property_defaults_and_requirements() {
+        assert_eq!(alpaca_monitor("safetymonitor", "", None).request().unwrap().0, "issafe");
+        assert_eq!(alpaca_monitor("observingconditions", "CloudCover", None).request().unwrap().0, "cloudcover");
+        assert!(alpaca_monitor("observingconditions", "", None).request().is_err());
+        // switch_id is omitted from saved JSON when unset
+        let json = serde_json::to_value(alpaca_monitor("safetymonitor", "", None)).unwrap();
+        assert!(json.get("switch_id").is_none());
     }
 
     #[test]

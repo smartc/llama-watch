@@ -140,12 +140,23 @@ Monitor another ASCOM Alpaca safety monitor:
 - **Port**: `11111`
 - **Device Type**: `safetymonitor`
 - **Device Number**: `0`
-- **Property**: `issafe`
+- **Property**: leave empty (reads `issafe`)
 - **Threshold**: `1.0`
 - **Operator**: `Equal (=)`
 - **Safe when TRUE**: Checked
 
 This monitor will report **SAFE** when the remote safety monitor's `issafe` property equals `1.0` (true).
+
+#### Example: Switch
+
+Monitor one switch of an ASCOM Alpaca Switch device (e.g. a "Cloudy" switch):
+
+- **Device Type**: `switch`
+- **Switch**: picked from the list the form reads from the device (`GetSwitchValue` with that `Id`)
+- **Threshold / Operator / Safe when TRUE**: filled in from the switch. On/off switches compare
+  `= 1`; switches named for a bad condition (cloudy, rain, wind, ...) are unsafe when on.
+
+Switch monitors need no property. Older configs that set one keep working and read switch 0.
 
 ### Comparison Logic
 

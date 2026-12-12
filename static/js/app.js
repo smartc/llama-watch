@@ -923,7 +923,7 @@ function renderAlpacaMonitors() {
                 <td>${escapeHtml(monitor.name)}<span class="sub">${id}</span></td>
                 <td class="nowrap">${escapeHtml(monitor.host)}:${monitor.port}</td>
                 <td class="nowrap">${escapeHtml(monitor.device_type)} #${monitor.device_number}</td>
-                <td class="mono">${escapeHtml(monitor.property)}</td>
+                <td class="mono">${escapeHtml(alpacaReadsText(monitor))}</td>
                 <td class="nowrap">${conditionText(monitor)}</td>
                 <td class="nowrap">${monitorConfigStateHtml(monitor)}</td>
                 <td class="actions">
@@ -940,6 +940,7 @@ function showAddAlpacaMonitor() {
     currentEditType = 'alpaca-monitor';
     document.getElementById('alpaca-monitor-id').value = '';
     document.getElementById('alpaca-monitor-id').disabled = false;
+    delete document.getElementById('alpaca-monitor-id').dataset.auto;
     document.getElementById('alpaca-monitor-name').value = '';
     document.getElementById('alpaca-monitor-host').value = '';
     document.getElementById('alpaca-monitor-port').value = '11111';
@@ -952,6 +953,7 @@ function showAddAlpacaMonitor() {
     document.getElementById('alpaca-monitor-timeout').value = '300';
     document.getElementById('alpaca-monitor-hold-time').value = '0';
     document.getElementById('alpaca-monitor-include-in-safety').checked = true;
+    alpacaDeviceTypeChanged();
 }
 
 function editAlpacaMonitor(id) {
@@ -976,6 +978,127 @@ function editAlpacaMonitor(id) {
     document.getElementById('alpaca-monitor-hold-time').value = monitor.hold_time_seconds || 0;
     const includeInSafety = monitor.include_in_safety !== undefined ? monitor.include_in_safety : true;
     document.getElementById('alpaca-monitor-include-in-safety').checked = includeInSafety;
+    alpacaDeviceTypeChanged(monitor.switch_id ?? 0);
+}
+
+// What an Alpaca monitor reads, for the monitors table.
+function alpacaReadsText(monitor) {
+    const type = (monitor.device_type || '').toLowerCase();
+    if (type === 'switch') return `switch ${monitor.switch_id ?? 0}`;
+    if (type === 'safetymonitor' && !monitor.property) return 'issafe';
+    return monitor.property;
+}
+
+// --- Device-type dependent fields: switches pick a switch, safety monitors default to IsSafe ---
+let alpacaSwitches = [];
+
+function alpacaDeviceType() {
+    return document.getElementById('alpaca-monitor-device-type').value.trim().toLowerCase();
+}
+
+function alpacaDeviceTypeChanged(selectedSwitchId) {
+    const type = alpacaDeviceType();
+    const isSwitch = type === 'switch';
+    document.getElementById('alpaca-monitor-property-group').style.display = isSwitch ? 'none' : '';
+    document.getElementById('alpaca-monitor-switch-group').style.display = isSwitch ? '' : 'none';
+    const label = document.getElementById('alpaca-monitor-property-label');
+    const prop = document.getElementById('alpaca-monitor-property');
+    const info = document.getElementById('alpaca-monitor-property-info');
+    if (type === 'safetymonitor') {
+        label.textContent = 'Property';
+        prop.placeholder = 'issafe';
+        info.textContent = 'Optional: leave empty to read IsSafe.';
+        if (!currentEditId && document.getElementById('alpaca-monitor-threshold').value === '') {
+            document.getElementById('alpaca-monitor-threshold').value = '1';
+            document.getElementById('alpaca-monitor-operator').value = 'equal';
+            document.getElementById('alpaca-monitor-safe-when-true').checked = true;
+        }
+    } else {
+        label.textContent = 'Property *';
+        prop.placeholder = 'e.g., cloudcover';
+        info.textContent = 'Property name in lowercase (e.g., cloudcover)';
+    }
+    if (isSwitch) loadAlpacaSwitches(selectedSwitchId);
+}
+
+async function loadAlpacaSwitches(selectedId) {
+    const select = document.getElementById('alpaca-monitor-switch-id');
+    const info = document.getElementById('alpaca-monitor-switch-info');
+    const host = document.getElementById('alpaca-monitor-host').value.trim();
+    const port = parseInt(document.getElementById('alpaca-monitor-port').value);
+    const device_number = parseInt(document.getElementById('alpaca-monitor-device-number').value) || 0;
+    const keep = selectedId ?? (select.value !== '' ? parseInt(select.value) : 0);
+    alpacaSwitches = [];
+    select.innerHTML = `<option value="${keep}">Switch ${keep}</option>`;
+    alpacaRefreshAutoId();
+    if (!host || !port) {
+        info.textContent = 'Enter the host and port to list the switches.';
+        return;
+    }
+    info.textContent = 'Reading switches from the device...';
+    try {
+        const response = await fetch('/api/alpaca/switches', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({host, port, device_number})
+        });
+        if (!response.ok) throw new Error((await response.text()) || `HTTP ${response.status}`);
+        alpacaSwitches = await response.json();
+    } catch (error) {
+        info.textContent = `Couldn't read the switch list (${error.message}). Switch ${keep} will be read.`;
+        return;
+    }
+    if (alpacaSwitches.length === 0) {
+        info.textContent = 'The device reports no switches.';
+        return;
+    }
+    select.innerHTML = alpacaSwitches.map(sw =>
+        `<option value="${sw.id}">${sw.id}: ${escapeHtml(sw.name)}</option>`).join('');
+    select.value = alpacaSwitches.some(sw => sw.id === keep) ? keep : alpacaSwitches[0].id;
+    // New monitors: fill in the condition for the chosen switch. Edits keep theirs.
+    alpacaSwitchChanged(!currentEditId);
+}
+
+// A monitor ID from host, port, device and (for switches) the switch, made unique
+// among the configured monitors: switch-192-168-2-174-11112-0-sw1, then -2, -3, ...
+function alpacaAutoMonitorId() {
+    const v = k => document.getElementById(`alpaca-monitor-${k}`).value.trim();
+    const type = alpacaDeviceType();
+    const parts = [type, v('host').replace(/[^A-Za-z0-9]+/g, '-'), v('port'), v('device-number')];
+    if (type === 'switch') parts.push(`sw${v('switch-id') || 0}`);
+    const base = parts.filter(Boolean).join('-').toLowerCase();
+    let id = base;
+    for (let n = 2; config.alpaca_monitors[id]; n++) id = `${base}-${n}`;
+    return id;
+}
+
+function alpacaRefreshAutoId() {
+    const idField = document.getElementById('alpaca-monitor-id');
+    if (!currentEditId && idField.dataset.auto) idField.value = alpacaAutoMonitorId();
+}
+
+function alpacaSwitchChanged(autofill) {
+    alpacaRefreshAutoId();
+    const id = parseInt(document.getElementById('alpaca-monitor-switch-id').value);
+    const sw = alpacaSwitches.find(s => s.id === id);
+    const info = document.getElementById('alpaca-monitor-switch-info');
+    if (!sw) return;
+    const now = sw.value === null || sw.value === undefined ? '' : `, now ${sw.value}`;
+    info.textContent = `${sw.description ? sw.description + ' ' : ''}(range ${sw.min} to ${sw.max}${now})`;
+    if (!autofill) return;
+    const isBoolean = sw.min === 0 && sw.max === 1 && sw.step === 1;
+    if (isBoolean) {
+        // "On" means the named condition is present. Conditions that are bad news
+        // (cloudy, rain, ...) are unsafe when on; anything else is safe when on.
+        const badWhenOn = /cloud|rain|wet|snow|wind|fog|dew|unsafe|alarm|alert|storm/i.test(sw.name);
+        document.getElementById('alpaca-monitor-threshold').value = '1';
+        document.getElementById('alpaca-monitor-operator').value = 'equal';
+        document.getElementById('alpaca-monitor-safe-when-true').checked = !badWhenOn;
+    } else {
+        document.getElementById('alpaca-monitor-threshold').value = '';
+        document.getElementById('alpaca-monitor-operator').value = 'lessthan';
+        document.getElementById('alpaca-monitor-safe-when-true').checked = true;
+    }
 }
 
 function cancelAlpacaMonitor() {
@@ -991,7 +1114,11 @@ function saveAlpacaMonitor() {
     const port = parseInt(document.getElementById('alpaca-monitor-port').value);
     const device_type = document.getElementById('alpaca-monitor-device-type').value.trim();
     const device_number = parseInt(document.getElementById('alpaca-monitor-device-number').value);
-    const property = document.getElementById('alpaca-monitor-property').value.trim();
+    const typeLower = device_type.toLowerCase();
+    const isSwitch = typeLower === 'switch';
+    const property = isSwitch ? '' : document.getElementById('alpaca-monitor-property').value.trim();
+    const switch_id = parseInt(document.getElementById('alpaca-monitor-switch-id').value);
+    const propertyRequired = !isSwitch && typeLower !== 'safetymonitor';
     const threshold = parseFloat(document.getElementById('alpaca-monitor-threshold').value);
     const operator = document.getElementById('alpaca-monitor-operator').value;
     const safe_when_true = document.getElementById('alpaca-monitor-safe-when-true').checked;
@@ -999,7 +1126,7 @@ function saveAlpacaMonitor() {
     const hold_time_seconds = parseInt(document.getElementById('alpaca-monitor-hold-time').value);
     const include_in_safety = document.getElementById('alpaca-monitor-include-in-safety').checked;
 
-    if (!id || !name || !host || !port || !device_type || isNaN(device_number) || !property || isNaN(threshold) || isNaN(timeout_seconds) || isNaN(hold_time_seconds) || hold_time_seconds < 0) {
+    if (!id || !name || !host || !port || !device_type || isNaN(device_number) || (propertyRequired && !property) || (isSwitch && isNaN(switch_id)) || isNaN(threshold) || isNaN(timeout_seconds) || isNaN(hold_time_seconds) || hold_time_seconds < 0) {
         showNotification('Please fill in all required fields', 'error');
         return;
     }
@@ -1023,6 +1150,7 @@ function saveAlpacaMonitor() {
         device_type,
         device_number,
         property,
+        ...(isSwitch ? {switch_id} : {}),
         threshold,
         operator,
         safe_when_true,
@@ -1857,14 +1985,11 @@ async function probeHost() {
 
 function addDiscoveredDevice(host, port, deviceType, deviceNumber, deviceName) {
     if (!showForm('alpaca-monitor-form')) return;
-    // Generate a unique ID from the device info
-    const id = `${deviceType.toLowerCase()}-${host.replace(/\./g, '-')}-${deviceNumber}`;
     const name = `${deviceName} (${host})`;
 
     // Pre-fill the Alpaca monitor form
     currentEditId = null;
     currentEditType = 'alpaca-monitor';
-    document.getElementById('alpaca-monitor-id').value = id;
     document.getElementById('alpaca-monitor-id').disabled = false;
     document.getElementById('alpaca-monitor-name').value = name;
     document.getElementById('alpaca-monitor-host').value = host;
@@ -1886,6 +2011,11 @@ function addDiscoveredDevice(host, port, deviceType, deviceNumber, deviceName) {
     document.getElementById('alpaca-monitor-timeout').value = '300';
     document.getElementById('alpaca-monitor-hold-time').value = '0';
     document.getElementById('alpaca-monitor-include-in-safety').checked = true;
+    // Generated from the device; kept in step with the chosen switch until edited by hand
+    const idField = document.getElementById('alpaca-monitor-id');
+    idField.dataset.auto = '1';
+    idField.value = alpacaAutoMonitorId();
+    alpacaDeviceTypeChanged(0);   // switches: list them and fill in the condition
 
     // Switch to the Alpaca Monitors tab
     switchTab('alpaca-monitors');

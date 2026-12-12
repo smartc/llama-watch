@@ -237,7 +237,7 @@
             <div class="form-row">
                 <div class="form-group">
                     <label for="alpaca-monitor-id">Monitor ID *</label>
-                    <input type="text" id="alpaca-monitor-id" placeholder="e.g., roof-safety">
+                    <input type="text" id="alpaca-monitor-id" placeholder="e.g., roof-safety" oninput="delete this.dataset.auto">
                 </div>
                 <div class="form-group">
                     <label for="alpaca-monitor-name">Monitor Name *</label>
@@ -247,29 +247,38 @@
             <div class="form-row">
                 <div class="form-group">
                     <label for="alpaca-monitor-host">Host *</label>
-                    <input type="text" id="alpaca-monitor-host" placeholder="e.g., 192.168.1.100">
+                    <input type="text" id="alpaca-monitor-host" placeholder="e.g., 192.168.1.100" onchange="if (alpacaDeviceType() === 'switch') loadAlpacaSwitches()">
                 </div>
                 <div class="form-group">
                     <label for="alpaca-monitor-port">Port *</label>
-                    <input type="number" id="alpaca-monitor-port" value="11111">
+                    <input type="number" id="alpaca-monitor-port" value="11111" onchange="if (alpacaDeviceType() === 'switch') loadAlpacaSwitches()">
                 </div>
             </div>
             <div class="form-row">
                 <div class="form-group">
                     <label for="alpaca-monitor-device-type">Device Type *</label>
-                    <input type="text" id="alpaca-monitor-device-type" placeholder="e.g., safetymonitor">
-                    <span class="info-text">Device type in lowercase (safetymonitor, switch, etc.)</span>
+                    <input type="text" id="alpaca-monitor-device-type" list="alpaca-device-types" placeholder="e.g., safetymonitor" onchange="alpacaDeviceTypeChanged()">
+                    <datalist id="alpaca-device-types">
+                        <option value="safetymonitor"><option value="switch"><option value="observingconditions">
+                    </datalist>
+                    <span class="info-text">Device type in lowercase (safetymonitor, switch, observingconditions, ...)</span>
                 </div>
                 <div class="form-group">
                     <label for="alpaca-monitor-device-number">Device Number *</label>
-                    <input type="number" id="alpaca-monitor-device-number" value="0">
+                    <input type="number" id="alpaca-monitor-device-number" value="0" onchange="if (alpacaDeviceType() === 'switch') loadAlpacaSwitches()">
                 </div>
             </div>
             <div class="form-row">
-                <div class="form-group">
-                    <label for="alpaca-monitor-property">Property *</label>
-                    <input type="text" id="alpaca-monitor-property" placeholder="e.g., issafe">
-                    <span class="info-text">Property name in lowercase (issafe, value, etc.)</span>
+                <div class="form-group" id="alpaca-monitor-property-group">
+                    <label for="alpaca-monitor-property" id="alpaca-monitor-property-label">Property *</label>
+                    <input type="text" id="alpaca-monitor-property" placeholder="e.g., cloudcover">
+                    <span class="info-text" id="alpaca-monitor-property-info">Property name in lowercase (e.g., cloudcover)</span>
+                </div>
+                <div class="form-group" id="alpaca-monitor-switch-group" style="display: none;">
+                    <label for="alpaca-monitor-switch-id">Switch *</label>
+                    <select id="alpaca-monitor-switch-id" onchange="alpacaSwitchChanged(true)"></select>
+                    <span class="info-text" id="alpaca-monitor-switch-info"></span>
+                    <button type="button" class="tbtn small" onclick="loadAlpacaSwitches()">Reload switches</button>
                 </div>
                 <div class="form-group">
                     <label for="alpaca-monitor-threshold">Threshold Value *</label>
