@@ -32,6 +32,7 @@ pub fn create_router(state: SharedWebState) -> Router {
         // Alpaca discovery endpoints
         .route("/api/discovery/scan", get(handlers::discover_devices).post(handlers::discover_devices_with_options))
         .route("/api/discovery/probe", post(handlers::probe_device))
+        .route("/api/alpaca/switches", post(handlers::list_switches))
         // Monitor groups endpoints
         .route("/api/groups", get(handlers::get_monitor_groups).post(handlers::create_monitor_group))
         .route("/api/groups/status", get(handlers::get_monitor_group_statuses))

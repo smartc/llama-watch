@@ -186,20 +186,22 @@ impl AlpacaMonitor {
     }
 
     async fn poll_endpoint(config: &AlpacaMonitorConfig, client: &Client) -> Result<(f64, bool)> {
-        // Build URL for the ASCOM Alpaca endpoint
+        // Build URL for the ASCOM Alpaca endpoint (switches read GetSwitchValue?Id=n)
+        let (method, extra) = config.request().map_err(|e| anyhow::anyhow!(e))?;
         let url = format!(
             "http://{}:{}/api/v1/{}/{}/{}",
             config.host,
             config.port,
             config.device_type.to_lowercase(),
             config.device_number,
-            config.property.to_lowercase()
+            method
         );
 
         // Make HTTP request
         let response = client
             .get(&url)
             .query(&[("ClientID", "1"), ("ClientTransactionID", "1")])
+            .query(&extra)
             .send()
             .await
             .context("Failed to send request")?;

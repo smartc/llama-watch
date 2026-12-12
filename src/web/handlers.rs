@@ -867,6 +867,86 @@ pub async fn probe_device(
     }
 }
 
+#[derive(Deserialize)]
+pub struct SwitchListRequest {
+    pub host: String,
+    pub port: u16,
+    #[serde(default)]
+    pub device_number: u32,
+}
+
+#[derive(Serialize)]
+pub struct SwitchInfo {
+    pub id: u32,
+    pub name: String,
+    pub description: String,
+    pub min: f64,
+    pub max: f64,
+    pub step: f64,
+    pub can_write: bool,
+    pub value: Option<f64>,
+}
+
+/// One Alpaca GET on a switch device, returning `Value` or the device's error.
+async fn switch_get(
+    client: &reqwest::Client,
+    base: &str,
+    method: &str,
+    id: Option<u32>,
+) -> Result<serde_json::Value, String> {
+    let mut query = vec![("ClientID", "1".to_string()), ("ClientTransactionID", "1".to_string())];
+    if let Some(id) = id {
+        query.push(("Id", id.to_string()));
+    }
+    let resp = client
+        .get(format!("{}/{}", base, method))
+        .query(&query)
+        .send()
+        .await
+        .map_err(|e| format!("{}: {}", method, e))?;
+    if !resp.status().is_success() {
+        return Err(format!("{}: HTTP {}", method, resp.status()));
+    }
+    let body: serde_json::Value = resp.json().await.map_err(|e| format!("{}: {}", method, e))?;
+    let err = body.get("ErrorNumber").and_then(|v| v.as_i64()).unwrap_or(0);
+    if err != 0 {
+        let msg = body.get("ErrorMessage").and_then(|v| v.as_str()).unwrap_or("");
+        return Err(format!("{}: ASCOM error {}: {}", method, err, msg));
+    }
+    Ok(body.get("Value").cloned().unwrap_or(serde_json::Value::Null))
+}
+
+// POST /api/alpaca/switches - List the switches on an Alpaca Switch device
+pub async fn list_switches(
+    Json(req): Json<SwitchListRequest>,
+) -> Result<Json<Vec<SwitchInfo>>, (StatusCode, String)> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(5))
+        .build()
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let base = format!("http://{}:{}/api/v1/switch/{}", req.host, req.port, req.device_number);
+    let bad = |e: String| (StatusCode::BAD_GATEWAY, e);
+    let max = switch_get(&client, &base, "maxswitch", None).await.map_err(bad)?
+        .as_u64().unwrap_or(0).min(64) as u32;
+    let mut out = Vec::new();
+    for id in 0..max {
+        let num = |v: serde_json::Value| v.as_f64().unwrap_or(0.0);
+        let text = |v: serde_json::Value| v.as_str().unwrap_or("").to_string();
+        out.push(SwitchInfo {
+            id,
+            name: text(switch_get(&client, &base, "getswitchname", Some(id)).await.map_err(bad)?),
+            description: switch_get(&client, &base, "getswitchdescription", Some(id)).await.map(text).unwrap_or_default(),
+            min: num(switch_get(&client, &base, "minswitchvalue", Some(id)).await.map_err(bad)?),
+            max: num(switch_get(&client, &base, "maxswitchvalue", Some(id)).await.map_err(bad)?),
+            step: switch_get(&client, &base, "switchstep", Some(id)).await.map(num).unwrap_or(1.0),
+            can_write: switch_get(&client, &base, "canwrite", Some(id)).await.ok()
+                .and_then(|v| v.as_bool()).unwrap_or(false),
+            value: switch_get(&client, &base, "getswitchvalue", Some(id)).await.ok().and_then(|v| v.as_f64()),
+        });
+    }
+    Ok(Json(out))
+}
+
 // ============================================================================
 // Monitor Groups API endpoints
 // ============================================================================
