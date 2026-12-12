@@ -938,6 +938,7 @@ function showAddAlpacaMonitor() {
     currentEditType = 'alpaca-monitor';
     document.getElementById('alpaca-monitor-id').value = '';
     document.getElementById('alpaca-monitor-id').disabled = false;
+    delete document.getElementById('alpaca-monitor-id').dataset.auto;
     document.getElementById('alpaca-monitor-name').value = '';
     document.getElementById('alpaca-monitor-host').value = '';
     document.getElementById('alpaca-monitor-port').value = '11111';
@@ -1027,6 +1028,7 @@ async function loadAlpacaSwitches(selectedId) {
     const keep = selectedId ?? (select.value !== '' ? parseInt(select.value) : 0);
     alpacaSwitches = [];
     select.innerHTML = `<option value="${keep}">Switch ${keep}</option>`;
+    alpacaRefreshAutoId();
     if (!host || !port) {
         info.textContent = 'Enter the host and port to list the switches.';
         return;
@@ -1055,7 +1057,26 @@ async function loadAlpacaSwitches(selectedId) {
     alpacaSwitchChanged(!currentEditId);
 }
 
+// A monitor ID from host, port, device and (for switches) the switch, made unique
+// among the configured monitors: switch-192-168-2-174-11112-0-sw1, then -2, -3, ...
+function alpacaAutoMonitorId() {
+    const v = k => document.getElementById(`alpaca-monitor-${k}`).value.trim();
+    const type = alpacaDeviceType();
+    const parts = [type, v('host').replace(/[^A-Za-z0-9]+/g, '-'), v('port'), v('device-number')];
+    if (type === 'switch') parts.push(`sw${v('switch-id') || 0}`);
+    const base = parts.filter(Boolean).join('-').toLowerCase();
+    let id = base;
+    for (let n = 2; config.alpaca_monitors[id]; n++) id = `${base}-${n}`;
+    return id;
+}
+
+function alpacaRefreshAutoId() {
+    const idField = document.getElementById('alpaca-monitor-id');
+    if (!currentEditId && idField.dataset.auto) idField.value = alpacaAutoMonitorId();
+}
+
 function alpacaSwitchChanged(autofill) {
+    alpacaRefreshAutoId();
     const id = parseInt(document.getElementById('alpaca-monitor-switch-id').value);
     const sw = alpacaSwitches.find(s => s.id === id);
     const info = document.getElementById('alpaca-monitor-switch-info');
@@ -1962,14 +1983,11 @@ async function probeHost() {
 
 function addDiscoveredDevice(host, port, deviceType, deviceNumber, deviceName) {
     if (!showForm('alpaca-monitor-form')) return;
-    // Generate a unique ID from the device info
-    const id = `${deviceType.toLowerCase()}-${host.replace(/\./g, '-')}-${deviceNumber}`;
     const name = `${deviceName} (${host})`;
 
     // Pre-fill the Alpaca monitor form
     currentEditId = null;
     currentEditType = 'alpaca-monitor';
-    document.getElementById('alpaca-monitor-id').value = id;
     document.getElementById('alpaca-monitor-id').disabled = false;
     document.getElementById('alpaca-monitor-name').value = name;
     document.getElementById('alpaca-monitor-host').value = host;
@@ -1991,6 +2009,10 @@ function addDiscoveredDevice(host, port, deviceType, deviceNumber, deviceName) {
     document.getElementById('alpaca-monitor-timeout').value = '300';
     document.getElementById('alpaca-monitor-hold-time').value = '0';
     document.getElementById('alpaca-monitor-include-in-safety').checked = true;
+    // Generated from the device; kept in step with the chosen switch until edited by hand
+    const idField = document.getElementById('alpaca-monitor-id');
+    idField.dataset.auto = '1';
+    idField.value = alpacaAutoMonitorId();
     alpacaDeviceTypeChanged(0);   // switches: list them and fill in the condition
 
     // Switch to the Alpaca Monitors tab
