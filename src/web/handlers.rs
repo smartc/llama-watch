@@ -15,7 +15,7 @@ use crate::{
     logging::{DebugLogger, LogFileInfo},
     monitors::MonitorState,
     switches::SharedSwitchManager,
-    weather::WeatherService,
+    weather::{combined_safety, parse_threshold_id, WeatherService},
 };
 use std::collections::HashMap;
 
@@ -93,6 +93,8 @@ pub async fn get_status(
 
     let mut statuses = monitor_state.get_all_statuses();
     let is_safe = overall_is_safe(&monitor_state, &state.weather.monitors).await;
+    // Weather thresholds, listed separately: they can't be group members or switch sources
+    let weather_monitors = state.weather.monitors.read().await.get_all_statuses().await;
 
     // Get ASCOM connected status
     let is_connected = state.safety_monitor.is_connected(&state.monitor_state).await;
@@ -176,6 +178,7 @@ pub async fn get_status(
         "is_safe": is_safe,
         "is_connected": is_connected,
         "monitors": statuses,
+        "weather_monitors": weather_monitors,
         "switches": switches,
     }))
 }
@@ -287,6 +290,31 @@ pub async fn toggle_mqtt_monitor_safety(
     if let Err(e) = monitor_state.reload(&config).await {
         return Err((StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to reload monitors: {}", e)));
     }
+
+    Ok(StatusCode::OK)
+}
+
+// POST /api/monitors/weather/:id/toggle-safety - Toggle whether a weather threshold
+// (id "weather-<device>-<property>") counts toward safety
+pub async fn toggle_weather_threshold_safety(
+    Path(id): Path<String>,
+    State(state): State<SharedWebState>,
+    Json(req): Json<ToggleSafetyRequest>,
+) -> Result<StatusCode, (StatusCode, String)> {
+    let not_found = || (StatusCode::NOT_FOUND, format!("Weather threshold '{}' not found", id));
+    let (device_number, property) = parse_threshold_id(&id).ok_or_else(not_found)?;
+    update_weather_config(&state, |config| {
+        let thresholds = if device_number == 0 {
+            config.weather_aggregate.as_mut().and_then(|a| a.safety_thresholds.as_mut())
+        } else {
+            config.weather_devices.get_mut(&device_number).and_then(|d| d.safety_thresholds.as_mut())
+        };
+        thresholds
+            .and_then(|t| t.threshold_mut(property))
+            .ok_or_else(not_found)?
+            .include_in_safety = req.include_in_safety;
+        Ok(())
+    }).await?;
 
     Ok(StatusCode::OK)
 }
@@ -676,7 +704,8 @@ pub struct MeasurementInfo {
     pub value: f64,
     pub threshold: f64,
     pub is_safe: bool,
-    pub is_monitored: bool, // Whether this measurement is included in safety determination
+    pub is_monitored: bool, // Has a safety threshold
+    pub include_in_safety: bool, // Its threshold counts toward overall safety
     pub timeout_seconds: Option<i64>, // Negative = ignore timeout
     pub last_update: Option<String>,
     pub source_device: u32,
@@ -891,20 +920,20 @@ pub async fn get_weather_status(
         let device_number = kind.device_number();
         let readings = state.weather.data.readings_with(&config, kind).await;
 
-        // Get safety monitoring status for this device (if exists)
-        let safety_status = statuses.get(&device_number);
+        // This device's safety thresholds (if any)
+        let thresholds: Vec<_> = statuses.iter().filter(|s| s.device_number == device_number).collect();
+        let safety = combined_safety(thresholds.iter().copied());
 
         let mut measurements = HashMap::new();
         for (property, reading) in &readings {
-            // Keys must match those used in weather_monitor.rs for safety threshold lookups
-            let key = property.label();
-            let monitored = safety_status.and_then(|status| status.measurements.get(key));
-            measurements.insert(key.to_string(), MeasurementInfo {
+            let monitored = thresholds.iter().find(|s| s.property == *property);
+            measurements.insert(property.label().to_string(), MeasurementInfo {
                 name: property.display_name(),
                 value: reading.value,
-                threshold: monitored.map(|m| m.threshold).unwrap_or(0.0),
-                is_safe: monitored.map(|m| m.is_safe).unwrap_or(true),
+                threshold: monitored.map(|m| m.monitor.threshold).unwrap_or(0.0),
+                is_safe: monitored.map(|m| m.monitor.is_safe).unwrap_or(true),
                 is_monitored: monitored.is_some(),
+                include_in_safety: monitored.is_some_and(|m| m.monitor.include_in_safety),
                 timeout_seconds: monitored.and_then(|m| m.timeout_seconds),
                 last_update: Some(reading.timestamp.to_rfc3339()),
                 source_device: reading.source_device,
@@ -914,12 +943,11 @@ pub async fn get_weather_status(
             });
         }
 
-        // Determine overall safety status
-        let (is_safe, error) = if let Some(status) = safety_status {
-            (status.is_safe, status.error.clone())
-        } else {
-            (true, None) // No safety monitoring = always safe
-        };
+        // Data problems of the thresholds that count, e.g. "Rain Rate: No data"
+        let problems: Vec<String> = thresholds.iter()
+            .filter(|s| s.monitor.include_in_safety)
+            .filter_map(|s| s.monitor.error.as_ref().map(|e| format!("{}: {}", s.property.label(), e)))
+            .collect();
 
         let last_update = readings.values()
             .map(|r| r.timestamp)
@@ -933,12 +961,12 @@ pub async fn get_weather_status(
                 WeatherDeviceKind::Aggregate => "aggregate",
                 WeatherDeviceKind::Source(_) => "source",
             },
-            is_safe,
+            is_safe: safety.unwrap_or(true), // No safety monitoring = always safe
             enabled: true,
             exposed: exposed.contains(&device_number),
-            safety_monitored: safety_status.is_some(),
+            safety_monitored: safety.is_some(),
             last_update,
-            error,
+            error: (!problems.is_empty()).then(|| problems.join("; ")),
             measurements,
         });
     }

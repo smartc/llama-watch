@@ -190,17 +190,13 @@ async fn main() -> Result<()> {
         loop {
             interval.tick().await;
 
-            // Same overall state as IsSafe, with weather monitors in the listing
+            // Same overall state as IsSafe, with weather thresholds in the listing
             let monitor_state = periodic_monitor_state.read().await;
             let mut statuses = monitor_state.get_all_statuses();
             let is_safe = overall_is_safe(&monitor_state, &periodic_weather_monitors).await;
             drop(monitor_state);
-            let mut weather_statuses: Vec<_> = periodic_weather_monitors.read().await
-                .get_all_statuses().await
-                .into_iter()
-                .collect();
-            weather_statuses.sort_by_key(|(device_number, _)| *device_number);
-            statuses.extend(weather_statuses.iter().map(|(n, status)| status.to_monitor_status(*n)));
+            let weather_statuses = periodic_weather_monitors.read().await.get_all_statuses().await;
+            statuses.extend(weather_statuses.into_iter().map(|status| status.monitor));
 
             // Log state changes and periodic status
             if let Err(e) = periodic_logger.check_overall_state_change(is_safe, &statuses) {

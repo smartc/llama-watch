@@ -71,9 +71,11 @@ The aggregate device, and optionally individual sources, can have safety thresho
 Available thresholds: temperature, humidity, wind speed, wind gust, rain rate, sky brightness, sky quality, sky temperature and cloud cover. Each has an operator (greater than, less than, equal), a value, and a *Safe when TRUE* setting. They share a timeout and a hold time, and each threshold can override the timeout.
 
 - A configured threshold with **no data**, or data older than its timeout, is UNSAFE immediately, bypassing the hold time.
-- Otherwise a state change must persist for the **hold time** before it takes effect.
-- Weather monitors start UNSAFE and become SAFE once conditions have been safe for the hold time.
-- `issafe` is false if any weather threshold is UNSAFE. The Safety Monitor's comments say which.
+- Otherwise a state change must persist for the **hold time** before it takes effect. Each threshold has its own hold timer.
+- After a restart the first reading takes effect immediately; only later changes wait for the hold time.
+- Each threshold is listed under **Monitors** on the Status page. Turn off its **Safety** toggle (`include_in_safety`) to keep watching it without counting it toward safety; its settings are kept.
+- Weather thresholds can be the only safety monitors: with no other monitors counted, they decide the overall state on their own.
+- `issafe` is false if any counted weather threshold is UNSAFE. The Safety Monitor's comments say which.
 
 ```json
 "safety_thresholds": {

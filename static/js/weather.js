@@ -8,6 +8,7 @@ let weatherFormMode = 'source'; // 'source' or 'aggregate'
 // order differs from the default. Each row is [{device_number, included}].
 let sourceRows = {};
 let weatherSourceValues = {}; // device_number -> measurement key -> current value text
+let editedThresholds = {}; // safety thresholds of the device being edited, as last saved
 let alpacaProperties = []; // [{property, label, value, description, checked}] while editing an Alpaca source
 
 const WEATHER_THRESHOLDS = ['temperature', 'humidity', 'wind_speed', 'wind_gust', 'rain_rate', 'sky_brightness',
@@ -111,12 +112,13 @@ function renderWeatherAggregateSummary() {
             const t = safety[key];
             return `<tr><td>${weatherPropertyLabel(key)}</td>` +
                 `<td class="nowrap">${getOperatorSymbol(t.operator)} ${t.threshold}</td>` +
-                `<td>${t.safe_when_true ? 'Safe' : 'UNSAFE'}</td></tr>`;
+                `<td>${t.safe_when_true ? 'Safe' : 'UNSAFE'}</td>` +
+                `<td>${t.include_in_safety === false ? '<span class="muted">Not counted</span>' : 'Counted'}</td></tr>`;
         }).join('');
         thresholdsHtml = `<h3>Safety Thresholds</h3>
             <p class="muted block-note">Timeout ${safety.timeout_seconds} s &middot; hold time ${safety.hold_time_seconds} s</p>` +
             (rows
-                ? `<table><tr><th>Measurement</th><th>Condition</th><th>When true</th></tr>${rows}</table>`
+                ? `<table><tr><th>Measurement</th><th>Condition</th><th>When true</th><th>Safety</th></tr>${rows}</table>`
                 : emptyHtml('No thresholds configured'));
     }
 
@@ -473,6 +475,7 @@ function populateWeatherDeviceForm(device) {
 }
 
 function populateSafetyThresholds(safetyThresholds) {
+    editedThresholds = safetyThresholds || {};
     document.getElementById('weather-safety-enabled').checked = !!(safetyThresholds && safetyThresholds.enabled);
     document.getElementById('weather-safety-timeout').value = safetyThresholds ? safetyThresholds.timeout_seconds : 300;
     document.getElementById('weather-safety-hold-time').value = safetyThresholds ? safetyThresholds.hold_time_seconds : 60;
@@ -501,6 +504,7 @@ function collectSafetyThresholds() {
     WEATHER_THRESHOLDS.forEach(t => {
         if (document.getElementById(`weather-threshold-${t}-enabled`).checked) {
             safety_thresholds[t] = {
+                ...editedThresholds[t],  // settings not on the form: timeout_seconds, include_in_safety
                 threshold: parseFloat(document.getElementById(`weather-threshold-${t}`).value),
                 operator: document.getElementById(`weather-threshold-${t}-operator`).value,
                 safe_when_true: document.getElementById(`weather-threshold-${t}-safe-when-true`).checked
@@ -857,10 +861,10 @@ function weatherStatusBlockHtml(status) {
         const label = match ? match[1] : m.name;
         const unit = match ? match[2] : '';
         const notes = [];
-        if (m.is_monitored) notes.push('Threshold ' + m.threshold.toFixed(1));
+        if (m.is_monitored) notes.push('Threshold ' + m.threshold.toFixed(1) + (m.include_in_safety ? '' : ' (not in safety)'));
         if (isAggregate && m.source_name) notes.push('via ' + escapeHtml(m.source_name));
         return '<div class="stat-box">' +
-            '<div class="stat-label">' + (m.is_monitored ? dot(m.is_safe ? 'green' : 'red') : '') + escapeHtml(label) + '</div>' +
+            '<div class="stat-label">' + (m.is_monitored ? dot(!m.include_in_safety ? 'gray' : m.is_safe ? 'green' : 'red') : '') + escapeHtml(label) + '</div>' +
             '<div class="stat-value">' + m.value.toFixed(1) + (unit ? ' <span class="muted">' + escapeHtml(unit) + '</span>' : '') + '</div>' +
             (notes.length ? '<div class="stat-note">' + notes.join(' &middot; ') + '</div>' : '') +
             '</div>';

@@ -58,13 +58,21 @@ pub type SharedAppState = Arc<AppState>;
 
 /// Overall safety as reported by `IsSafe` while connected: all monitors safe
 /// (with their hold times and timeouts applied) and all weather thresholds safe.
+/// Either is enough on its own when nothing of the other kind counts toward safety;
+/// with neither, safety can't be determined and it is UNSAFE.
 /// The UDP safety broadcast uses this too, so NINA and the roof always agree.
 pub async fn overall_is_safe(
     monitor_state: &MonitorState,
     weather_monitors: &RwLock<WeatherMonitorManager>,
 ) -> bool {
-    let monitors_safe = monitor_state.is_safe();
-    monitors_safe && weather_monitors.read().await.are_all_safe().await
+    combine(monitor_state.safety(), weather_monitors.read().await.is_safe().await)
+}
+
+fn combine(monitors: Option<bool>, weather: Option<bool>) -> bool {
+    match (monitors, weather) {
+        (None, None) => false,
+        (monitors, weather) => monitors.unwrap_or(true) && weather.unwrap_or(true),
+    }
 }
 
 // GET /api/v1/safetymonitor/{device}/issafe
@@ -494,4 +502,47 @@ pub async fn put_command_string(
         0x40C,
         "CommandString is not implemented".to_string(),
     )).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::models::AppConfig;
+
+    #[test]
+    fn either_kind_can_decide_alone_but_nothing_is_unsafe() {
+        assert!(!combine(None, None));
+        assert!(combine(None, Some(true)));
+        assert!(!combine(None, Some(false)));
+        assert!(combine(Some(true), None));
+        assert!(!combine(Some(false), None));
+        assert!(combine(Some(true), Some(true)));
+        assert!(!combine(Some(true), Some(false)));
+        assert!(!combine(Some(false), Some(true)));
+    }
+
+    #[tokio::test]
+    async fn monitors_that_could_not_start_still_count() {
+        let monitor = |include_in_safety: bool| serde_json::from_value(serde_json::json!({
+            "id": "m", "name": "M", "server_id": "missing", "topic": "t", "json_path": null,
+            "threshold": 1.0, "operator": "lessthan", "safe_when_true": true, "timeout_seconds": 60,
+            "include_in_safety": include_in_safety,
+        })).unwrap();
+
+        let mut state = MonitorState::new();
+        assert_eq!(state.safety(), Some(false)); // config not read yet
+
+        let mut config = AppConfig::new();
+        state.initialize(&config).await.unwrap();
+        assert_eq!(state.safety(), None);
+
+        // Its server doesn't exist, so it never runs: UNSAFE rather than left to weather
+        config.mqtt_monitors.insert("m".to_string(), monitor(true));
+        state.reload(&config).await.unwrap();
+        assert_eq!(state.safety(), Some(false));
+
+        config.mqtt_monitors.insert("m".to_string(), monitor(false));
+        state.reload(&config).await.unwrap();
+        assert_eq!(state.safety(), None);
+    }
 }

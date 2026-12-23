@@ -94,6 +94,8 @@ function pendingRemaining(pendingSince, holdSeconds) {
 function monitorKind(monitorType) {
     if (monitorType === 'MQTT') return { label: 'MQTT', section: 'mqtt_monitors', path: 'mqtt' };
     if (monitorType === 'Home Assistant') return { label: 'Home Assistant', section: 'home_assistant_monitors', path: 'homeassistant' };
+    // Weather thresholds carry their own condition (see monitorConditionHtml), so they have no section
+    if (monitorType === 'WEATHER') return { label: 'Weather', path: 'weather' };
     return { label: 'Alpaca', section: 'alpaca_monitors', path: 'alpaca' };
 }
 
@@ -424,7 +426,7 @@ async function refreshStatus() {
 
         renderStatusBar(status, groupStatuses, weatherStatuses);
         renderAscomStatus(status);
-        renderMonitorStatus(status.monitors);
+        renderMonitorStatus(status.monitors, status.weather_monitors);
         renderGroupStatus(groupStatuses, status.monitors);
         renderSwitchStatus(status.switches || []);
         renderWeatherStatus(weatherStatuses);
@@ -460,7 +462,11 @@ function renderStatusBar(status, groups, weather) {
 
     // Monitors that count toward safety on their own (not through a group)
     const grouped = groupedMonitorIds();
-    const counted = (status.monitors || []).filter(m => m.enabled && m.include_in_safety && !grouped.has(m.id));
+    const weatherMonitors = status.weather_monitors || [];
+    const counted = [
+        ...(status.monitors || []).filter(m => m.enabled && m.include_in_safety && !grouped.has(m.id)),
+        ...weatherMonitors.filter(m => m.include_in_safety)
+    ];
     const unsafeMonitors = counted.filter(m => !m.is_safe);
     const unsafeGroups = (groups || []).filter(g => g.enabled && !g.is_safe);
     const parts = counted.length + (groups || []).filter(g => g.enabled).length;
@@ -469,15 +475,14 @@ function renderStatusBar(status, groups, weather) {
         ? stateHtml('gray', 'None')
         : stateHtml(safeParts === parts ? 'green' : 'red', `${safeParts}/${parts} safe`);
 
-    const monitoredWeather = (weather || []).filter(w => w.safety_monitored);
-    const unsafeWeather = monitoredWeather.filter(w => !w.is_safe);
+    const countedWeather = weatherMonitors.filter(m => m.include_in_safety);
     let weatherText;
     if ((weather || []).length === 0) {
         weatherText = stateHtml('gray', 'No sources');
-    } else if (monitoredWeather.length === 0) {
+    } else if (countedWeather.length === 0) {
         weatherText = stateHtml('gray', 'Not monitored');
     } else {
-        weatherText = safeHtml(unsafeWeather.length === 0);
+        weatherText = safeHtml(countedWeather.every(m => m.is_safe));
     }
     document.getElementById('ss-weather').innerHTML = weatherText;
 
@@ -494,10 +499,9 @@ function renderStatusBar(status, groups, weather) {
     }
     const reasons = [
         ...unsafeMonitors.map(m => m.error ? `${m.name} (${m.error})` : m.name),
-        ...unsafeGroups.map(g => `${g.name} (group)`),
-        ...unsafeWeather.map(w => w.error ? `${w.name} (${w.error})` : w.name)
+        ...unsafeGroups.map(g => `${g.name} (group)`)
     ];
-    if (parts === 0 && monitoredWeather.length === 0) {
+    if (parts === 0) {
         err.textContent = 'No monitors configured: safety cannot be determined';
     } else if (reasons.length === 0) {
         err.textContent = 'Waiting for every monitor to report before showing Safe';
@@ -519,6 +523,7 @@ function renderAscomStatus(status) {
 
 // Comparison text for a monitor, e.g. "< 12" plus whether that is safe
 function monitorConditionHtml(m) {
+    if (m.monitor_type === 'WEATHER') return conditionText(m);
     const cfg = (config[monitorKind(m.monitor_type).section] || {})[m.id];
     return cfg ? conditionText(cfg) : m.threshold.toFixed(2);
 }
@@ -534,25 +539,34 @@ function monitorRowHtml(m) {
         : m.warning ? `<span class="sub" title="Holding the last reading until the timeout">Holding last reading: ${escapeHtml(m.warning)}</span>`
         : '';
     const id = escapeHtml(m.id);
+    const unit = m.unit && value !== '&ndash;' ? ` <span class="muted">${escapeHtml(m.unit)}</span>` : '';
+    // A weather station's measurements arrive together, so one can't be stopped on its own
+    const runHtml = m.monitor_type === 'WEATHER'
+        ? '<span class="muted" title="Weather sources are turned on and off under Data Sources &gt; Weather">&ndash;</span>'
+        : miniToggle(m.enabled, `toggleMonitor('${id}', '${m.monitor_type}', this.checked)`, 'Run: stops data collection when off');
+    const safetyTitle = m.monitor_type === 'WEATHER'
+        ? 'Safety: counts toward overall safety'
+        : 'Safety: counts toward overall safety (switches can still use it when off)';
     return `<tr${m.enabled ? '' : ' class="off"'}>` +
         `<td class="nowrap">${monitorStateHtml(m)}</td>` +
         `<td>${escapeHtml(m.name)} <span class="tag">${monitorKind(m.monitor_type).label}</span>${errorHtml}</td>` +
-        `<td class="num"${payloadTitle}>${value}</td>` +
+        `<td class="num"${payloadTitle}>${value}${unit}</td>` +
         `<td class="nowrap">${monitorConditionHtml(m)}</td>` +
         `<td class="nowrap">${agoHtml(m.last_update)}</td>` +
-        `<td class="center">${miniToggle(m.enabled, `toggleMonitor('${id}', '${m.monitor_type}', this.checked)`, 'Run: stops data collection when off')}</td>` +
-        `<td class="center">${miniToggle(m.include_in_safety, `toggleMonitorSafety('${id}', '${m.monitor_type}', this.checked)`, 'Safety: counts toward overall safety (switches can still use it when off)')}</td>` +
+        `<td class="center">${runHtml}</td>` +
+        `<td class="center">${miniToggle(m.include_in_safety, `toggleMonitorSafety('${id}', '${m.monitor_type}', this.checked)`, safetyTitle)}</td>` +
         `</tr>`;
 }
 
 const MONITOR_TABLE_HEAD = '<tr><th>Status</th><th>Monitor</th><th class="num">Value</th><th>Condition</th>' +
     '<th>Updated</th><th class="center">Run</th><th class="center">Safety</th></tr>';
 
-// Render monitor status
-function renderMonitorStatus(monitors) {
+// Render monitor status: MQTT, Alpaca and Home Assistant monitors, then weather thresholds
+function renderMonitorStatus(monitors, weatherMonitors) {
     const container = document.getElementById('monitor-status-list');
+    monitors = [...(monitors || []), ...(weatherMonitors || [])];
 
-    if (!monitors || monitors.length === 0) {
+    if (monitors.length === 0) {
         container.innerHTML = emptyHtml('No monitors configured');
         return;
     }

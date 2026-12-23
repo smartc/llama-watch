@@ -12,4 +12,4 @@ pub use tempest::TempestListener;
 pub use observation::WeatherStore;
 pub use observing_conditions::{ObservingConditionsDevice, WeatherDataAccessor};
 pub use service::WeatherService;
-pub use weather_monitor::WeatherMonitorManager;
+pub use weather_monitor::{combined_safety, parse_threshold_id, WeatherMonitorManager};

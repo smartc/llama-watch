@@ -16,6 +16,7 @@ pub fn create_router(state: SharedWebState) -> Router {
         .route("/api/monitors/alpaca/:id/toggle", post(handlers::toggle_alpaca_monitor))
         .route("/api/monitors/alpaca/:id/toggle-safety", post(handlers::toggle_alpaca_monitor_safety))
         .route("/api/monitors/homeassistant/:id/toggle", post(handlers::toggle_homeassistant_monitor))
+        .route("/api/monitors/weather/:id/toggle-safety", post(handlers::toggle_weather_threshold_safety))
         .route("/api/monitors/homeassistant/:id/toggle-safety", post(handlers::toggle_homeassistant_monitor_safety))
         // Home Assistant connection
         .route("/api/homeassistant", get(handlers::get_homeassistant).put(handlers::update_homeassistant).delete(handlers::delete_homeassistant))
