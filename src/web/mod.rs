@@ -15,6 +15,11 @@ pub fn create_router(state: SharedWebState) -> Router {
         .route("/api/monitors/mqtt/:id/toggle-safety", post(handlers::toggle_mqtt_monitor_safety))
         .route("/api/monitors/alpaca/:id/toggle", post(handlers::toggle_alpaca_monitor))
         .route("/api/monitors/alpaca/:id/toggle-safety", post(handlers::toggle_alpaca_monitor_safety))
+        .route("/api/monitors/homeassistant/:id/toggle", post(handlers::toggle_homeassistant_monitor))
+        .route("/api/monitors/homeassistant/:id/toggle-safety", post(handlers::toggle_homeassistant_monitor_safety))
+        // Home Assistant connection
+        .route("/api/homeassistant", get(handlers::get_homeassistant).put(handlers::update_homeassistant).delete(handlers::delete_homeassistant))
+        .route("/api/homeassistant/entities", post(handlers::list_homeassistant_entities))
         // Logging endpoints
         .route("/api/logging/status", get(handlers::get_logging_status))
         .route("/api/logging/toggle", post(handlers::toggle_logging))

@@ -58,6 +58,7 @@ code, .mono { font-family: monospace; font-size: 0.85em; color: #b0b0b0; }
 .status-items strong { font-weight: bold; white-space: nowrap; }
 .status-error { color: #e57373; font-size: 0.9em; margin-top: 6px; }
 .status-error[hidden] { display: none; }
+.tbtn[hidden] { display: none; }
 
 /* Tables */
 table { border-collapse: collapse; width: 100%; max-width: 860px; margin-bottom: 12px; }

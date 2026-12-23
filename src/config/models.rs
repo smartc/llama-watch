@@ -99,6 +99,85 @@ impl AlpacaMonitorConfig {
     }
 }
 
+/// How to reach Home Assistant. Changed only through `/api/homeassistant`; the token
+/// is never sent to the browser.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct HomeAssistantConfig {
+    pub url: String, // Scheme, host and port only, e.g. "http://homeassistant.local:8123"
+    pub token: String, // Long-lived access token
+}
+
+impl std::fmt::Debug for HomeAssistantConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HomeAssistantConfig").field("url", &self.url).field("token", &"<hidden>").finish()
+    }
+}
+
+impl HomeAssistantConfig {
+    /// Reduce a URL as copied from the browser to scheme, host and port.
+    pub fn normalize_url(url: &str) -> Result<String, String> {
+        let parsed = reqwest::Url::parse(url.trim())
+            .map_err(|_| "Enter the full Home Assistant URL, e.g. http://homeassistant.local:8123".to_string())?;
+        if !matches!(parsed.scheme(), "http" | "https") {
+            return Err("The Home Assistant URL must start with http:// or https://".to_string());
+        }
+        Ok(parsed.origin().ascii_serialization())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HomeAssistantMonitorConfig {
+    pub id: String,
+    pub name: String,
+    pub entity_id: String, // e.g., "sensor.roof_battery_voltage"
+    #[serde(default)]
+    pub attribute: Option<String>, // Read this attribute instead of the entity's state
+    pub threshold: f64,
+    pub operator: ComparisonOperator,
+    pub safe_when_true: bool,
+    #[serde(default = "default_timeout")]
+    pub timeout_seconds: i64, // Mark unsafe if no data received in this many seconds (default 300, <0 = ignore timeout)
+    /// Age readings from the entity's last report rather than from the last successful
+    /// poll. Off for integrations that only report changes (e.g. MQTT sensors).
+    #[serde(default = "default_enabled")]
+    pub use_reported_time: bool,
+    #[serde(default)]
+    pub hold_time_seconds: u64,
+    #[serde(default = "default_enabled")]
+    pub enabled: bool,
+    #[serde(default = "default_include_in_safety")]
+    pub include_in_safety: bool,
+}
+
+impl HomeAssistantMonitorConfig {
+    /// Status before the first reading
+    pub fn initial_status(&self) -> MonitorStatus {
+        MonitorStatus {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            monitor_type: crate::monitors::homeassistant_monitor::MONITOR_TYPE.to_string(),
+            is_safe: false,
+            current_value: None,
+            threshold: self.threshold,
+            last_update: None,
+            error: None,
+            raw_payload: None,
+            enabled: self.enabled,
+            hold_time_seconds: self.hold_time_seconds,
+            pending_is_safe: None,
+            pending_since: None,
+            include_in_safety: self.include_in_safety,
+            warning: None,
+        }
+    }
+}
+
+/// "domain.object_id", lowercase letters, digits and underscores
+fn is_entity_id(id: &str) -> bool {
+    let part = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_');
+    id.split_once('.').is_some_and(|(domain, object)| part(domain) && part(object))
+}
+
 fn default_timeout() -> i64 {
     300
 }
@@ -233,6 +312,10 @@ pub struct AppConfig {
     #[serde(default)]
     pub alpaca_monitors: HashMap<String, AlpacaMonitorConfig>,
     #[serde(default)]
+    pub home_assistant: Option<HomeAssistantConfig>, // Home Assistant connection
+    #[serde(default)]
+    pub home_assistant_monitors: HashMap<String, HomeAssistantMonitorConfig>,
+    #[serde(default)]
     pub weather_devices: HashMap<u32, WeatherDeviceConfig>, // Weather sources, key is device_number (>= 1)
     #[serde(default)]
     pub weather_aggregate: Option<WeatherAggregateConfig>, // Aggregate ObservingConditions device 0
@@ -270,6 +353,8 @@ impl AppConfig {
             mqtt_servers: HashMap::new(),
             mqtt_monitors: HashMap::new(),
             alpaca_monitors: HashMap::new(),
+            home_assistant: None,
+            home_assistant_monitors: HashMap::new(),
             weather_devices: HashMap::new(),
             weather_aggregate: Some(WeatherAggregateConfig::default()),
             monitor_groups: HashMap::new(),
@@ -323,6 +408,24 @@ impl AppConfig {
                     "MQTT monitor '{}' references non-existent server '{}'",
                     monitor.id, monitor.server_id
                 ));
+            }
+        }
+
+        if !self.home_assistant_monitors.is_empty() && self.home_assistant.is_none() {
+            return Err(anyhow::anyhow!(
+                "Home Assistant monitors need a Home Assistant connection (URL and access token)"
+            ));
+        }
+        for (id, monitor) in &self.home_assistant_monitors {
+            if !is_entity_id(&monitor.entity_id) {
+                return Err(anyhow::anyhow!(
+                    "Home Assistant monitor '{}': '{}' is not an entity ID (e.g. sensor.battery_voltage)",
+                    id, monitor.entity_id
+                ));
+            }
+            // Groups and switches look monitors up by ID alone
+            if self.mqtt_monitors.contains_key(id) || self.alpaca_monitors.contains_key(id) {
+                return Err(anyhow::anyhow!("Monitor ID '{}' is already used by another monitor", id));
             }
         }
 
@@ -422,7 +525,7 @@ impl AppConfig {
                         if num == 0 { self.weather_aggregate.is_some() } else { self.weather_devices.contains_key(&num) }
                     })
                     .unwrap_or(false);
-                if !mqtt_exists && !alpaca_exists && !weather_exists {
+                if !mqtt_exists && !alpaca_exists && !weather_exists && !self.home_assistant_monitors.contains_key(member_id) {
                     return Err(anyhow::anyhow!(
                         "Monitor group '{}' references non-existent monitor '{}'",
                         group.id, member_id
@@ -459,7 +562,7 @@ impl AppConfig {
             for source_id in &switch.sources {
                 let mqtt_exists = self.mqtt_monitors.contains_key(source_id);
                 let alpaca_exists = self.alpaca_monitors.contains_key(source_id);
-                if !mqtt_exists && !alpaca_exists {
+                if !mqtt_exists && !alpaca_exists && !self.home_assistant_monitors.contains_key(source_id) {
                     return Err(anyhow::anyhow!(
                         "Switch '{}' references non-existent monitor '{}'",
                         switch.id, source_id
@@ -994,5 +1097,56 @@ mod tests {
         aggregate.remove_source(1);
         assert_eq!(aggregate.source_priority, vec![2]);
         assert!(aggregate.property_sources.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod home_assistant_tests {
+    use super::*;
+
+    fn config_with(id: &str, entity_id: &str) -> AppConfig {
+        let mut config = AppConfig::new();
+        config.home_assistant = Some(HomeAssistantConfig { url: "http://ha:8123".into(), token: "secret".into() });
+        let monitor = serde_json::from_value(serde_json::json!({
+            "id": id, "name": "Roof", "entity_id": entity_id,
+            "threshold": 11.8, "operator": "greaterthan", "safe_when_true": true
+        })).unwrap();
+        config.home_assistant_monitors.insert(id.into(), monitor);
+        config
+    }
+
+    #[test]
+    fn urls_are_reduced_to_the_origin() {
+        let normalize = HomeAssistantConfig::normalize_url;
+        assert_eq!(normalize(" http://ha.local:8123/lovelace/0 ").unwrap(), "http://ha.local:8123");
+        assert_eq!(normalize("https://ha.example.com/").unwrap(), "https://ha.example.com");
+        assert!(normalize("ha.local:8123").is_err());
+        assert!(normalize("192.168.1.5").is_err());
+    }
+
+    #[test]
+    fn validates_monitors() {
+        assert!(config_with("roof", "sensor.roof_battery").validate().is_ok());
+        for bad in ["roof_battery", "sensor.", "sensor.a/../../x", "sensor.a?b"] {
+            assert!(config_with("roof", bad).validate().is_err(), "{bad}");
+        }
+        let mut no_connection = config_with("roof", "sensor.roof_battery");
+        no_connection.home_assistant = None;
+        assert!(no_connection.validate().is_err());
+    }
+
+    #[test]
+    fn monitor_ids_must_differ_from_other_types() {
+        let mut config = config_with("roof", "sensor.roof_battery");
+        config.alpaca_monitors.insert("roof".into(), serde_json::from_value(serde_json::json!({
+            "id": "roof", "name": "Roof", "host": "h", "port": 1, "device_type": "safetymonitor",
+            "device_number": 0, "threshold": 1.0, "operator": "equal", "safe_when_true": true
+        })).unwrap());
+        assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn debug_output_hides_the_token() {
+        assert!(!format!("{:?}", config_with("roof", "sensor.roof_battery")).contains("secret"));
     }
 }

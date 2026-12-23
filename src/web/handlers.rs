@@ -36,7 +36,8 @@ pub type SharedWebState = Arc<WebState>;
 pub async fn get_config(
     State(state): State<SharedWebState>,
 ) -> Json<AppConfig> {
-    let config = state.config.read().await.clone();
+    let mut config = state.config.read().await.clone();
+    config.home_assistant = None; // holds the access token; see GET /api/homeassistant
     Json(config)
 }
 
@@ -47,6 +48,9 @@ pub async fn update_config(
 ) -> Result<StatusCode, (StatusCode, String)> {
     // Accept configs in the pre-aggregate weather layout
     new_config.migrate();
+
+    // GET /api/config leaves out the Home Assistant connection, so keep the current one
+    new_config.home_assistant = state.config.read().await.home_assistant.clone();
 
     // Validate configuration
     if let Err(e) = new_config.validate() {
@@ -142,6 +146,16 @@ pub async fn get_status(
                 pending_since: None,
                 include_in_safety: alpaca_config.include_in_safety,
                 warning: None,
+            });
+        }
+    }
+
+    // Add disabled Home Assistant monitors
+    for (id, ha_config) in &config.home_assistant_monitors {
+        if !ha_config.enabled && !active_ids.contains(id) {
+            statuses.push(crate::config::models::MonitorStatus {
+                error: Some("Monitor disabled".to_string()),
+                ..ha_config.initial_status()
             });
         }
     }
@@ -304,6 +318,160 @@ pub async fn toggle_alpaca_monitor_safety(
     }
 
     Ok(StatusCode::OK)
+}
+
+// ============================================================================
+// Home Assistant API endpoints
+// ============================================================================
+
+use crate::config::models::HomeAssistantConfig;
+use crate::monitors::homeassistant_monitor::{EntityInfo, HomeAssistantClient};
+
+/// Change the config, then validate, save and reload the monitors and switches.
+/// Nothing changes if validating or saving fails.
+async fn change_monitor_config<F>(state: &SharedWebState, change: F) -> Result<StatusCode, (StatusCode, String)>
+where
+    F: FnOnce(&mut AppConfig) -> Result<(), (StatusCode, String)>,
+{
+    let mut config = state.config.write().await;
+    let mut new_config = config.clone();
+    change(&mut new_config)?;
+    new_config.validate().map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    save_config(&new_config).await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    *config = new_config.clone();
+    drop(config);
+
+    state.monitor_state.write().await.reload(&new_config).await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("Failed to reload monitors: {}", e)))?;
+    if let Some(ref switch_manager) = state.switch_manager {
+        switch_manager.write().await.reload(&new_config);
+    }
+    Ok(StatusCode::OK)
+}
+
+// POST /api/monitors/homeassistant/:id/toggle - Toggle Home Assistant monitor enabled state
+pub async fn toggle_homeassistant_monitor(
+    Path(id): Path<String>,
+    State(state): State<SharedWebState>,
+    Json(req): Json<ToggleEnabledRequest>,
+) -> Result<StatusCode, (StatusCode, String)> {
+    change_monitor_config(&state, |config| {
+        config.home_assistant_monitors.get_mut(&id)
+            .ok_or_else(|| (StatusCode::NOT_FOUND, format!("Monitor '{}' not found", id)))?
+            .enabled = req.enabled;
+        Ok(())
+    }).await
+}
+
+// POST /api/monitors/homeassistant/:id/toggle-safety - Toggle include_in_safety
+pub async fn toggle_homeassistant_monitor_safety(
+    Path(id): Path<String>,
+    State(state): State<SharedWebState>,
+    Json(req): Json<ToggleSafetyRequest>,
+) -> Result<StatusCode, (StatusCode, String)> {
+    change_monitor_config(&state, |config| {
+        config.home_assistant_monitors.get_mut(&id)
+            .ok_or_else(|| (StatusCode::NOT_FOUND, format!("Monitor '{}' not found", id)))?
+            .include_in_safety = req.include_in_safety;
+        Ok(())
+    }).await
+}
+
+#[derive(Serialize)]
+pub struct HomeAssistantConnectionResponse {
+    pub url: Option<String>,
+    pub token_set: bool,
+}
+
+#[derive(Deserialize)]
+pub struct HomeAssistantConnectionRequest {
+    pub url: String,
+    #[serde(default)]
+    pub token: String, // Empty = keep the saved token
+}
+
+/// The connection to use for a request. The saved token is reused only for the saved
+/// URL, so it can't be sent to an address someone else types in.
+fn resolve_connection(
+    req: HomeAssistantConnectionRequest,
+    saved: Option<&HomeAssistantConfig>,
+) -> Result<HomeAssistantConfig, String> {
+    let url = HomeAssistantConfig::normalize_url(&req.url)?;
+    let token = req.token.trim();
+    if !token.is_empty() {
+        return Ok(HomeAssistantConfig { url, token: token.to_string() });
+    }
+    match saved {
+        Some(saved) if saved.url == url => Ok(saved.clone()),
+        Some(_) => Err("Enter the access token again when changing the URL".to_string()),
+        None => Err("Enter an access token".to_string()),
+    }
+}
+
+// GET /api/homeassistant - Connection settings, without the token
+pub async fn get_homeassistant(State(state): State<SharedWebState>) -> Json<HomeAssistantConnectionResponse> {
+    let config = state.config.read().await;
+    Json(HomeAssistantConnectionResponse {
+        url: config.home_assistant.as_ref().map(|c| c.url.clone()),
+        token_set: config.home_assistant.is_some(),
+    })
+}
+
+// PUT /api/homeassistant - Save the connection
+pub async fn update_homeassistant(
+    State(state): State<SharedWebState>,
+    Json(req): Json<HomeAssistantConnectionRequest>,
+) -> Result<StatusCode, (StatusCode, String)> {
+    change_monitor_config(&state, |config| {
+        let connection = resolve_connection(req, config.home_assistant.as_ref())
+            .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+        config.home_assistant = Some(connection);
+        Ok(())
+    }).await
+}
+
+// DELETE /api/homeassistant - Forget the connection and its token
+pub async fn delete_homeassistant(
+    State(state): State<SharedWebState>,
+) -> Result<StatusCode, (StatusCode, String)> {
+    change_monitor_config(&state, |config| {
+        if !config.home_assistant_monitors.is_empty() {
+            return Err((StatusCode::BAD_REQUEST, "Delete the Home Assistant monitors first".to_string()));
+        }
+        config.home_assistant = None;
+        Ok(())
+    }).await
+}
+
+// POST /api/homeassistant/entities - Test a connection (before or after saving it) by
+// listing its numeric entities
+pub async fn list_homeassistant_entities(
+    State(state): State<SharedWebState>,
+    Json(req): Json<HomeAssistantConnectionRequest>,
+) -> Result<Json<Vec<EntityInfo>>, (StatusCode, String)> {
+    let connection = resolve_connection(req, state.config.read().await.home_assistant.as_ref())
+        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    let entities = async { HomeAssistantClient::new(connection)?.numeric_entities().await }.await;
+    entities.map(Json).map_err(|e| (StatusCode::BAD_GATEWAY, format!("{:#}", e)))
+}
+
+#[cfg(test)]
+mod homeassistant_tests {
+    use super::*;
+
+    fn request(url: &str, token: &str) -> HomeAssistantConnectionRequest {
+        HomeAssistantConnectionRequest { url: url.into(), token: token.into() }
+    }
+
+    #[test]
+    fn saved_token_is_only_used_for_the_saved_url() {
+        let saved = HomeAssistantConfig { url: "http://ha:8123".into(), token: "secret".into() };
+        assert_eq!(resolve_connection(request("http://ha:8123/", ""), Some(&saved)).unwrap().token, "secret");
+        assert!(resolve_connection(request("http://evil:8123", ""), Some(&saved)).is_err());
+        assert!(resolve_connection(request("http://ha:8123", ""), None).is_err());
+        assert_eq!(resolve_connection(request("http://new:8123", " t2 "), Some(&saved)).unwrap().token, "t2");
+    }
 }
 
 // Logging API endpoints

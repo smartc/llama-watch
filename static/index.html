@@ -87,6 +87,7 @@
     <div class="tabs">
         <button data-tab="mqtt" onclick="switchTab('mqtt')">MQTT</button>
         <button data-tab="alpaca" onclick="switchTab('alpaca')">Alpaca</button>
+        <button data-tab="homeassistant" onclick="switchTab('homeassistant')">Home Assistant</button>
         <button data-tab="weather-devices" onclick="switchTab('weather-devices')">Weather</button>
     </div>
 
@@ -360,6 +361,122 @@
                 </div>
             </div>
             <div id="probe-result" class="table-wrap"></div>
+        </div>
+    </div>
+
+    <!-- Home Assistant: monitors, then connection -->
+    <div id="tab-homeassistant" class="tab-content">
+        <div class="card">
+            <div class="card-head">
+                <h2>Home Assistant Monitors</h2>
+                <button class="tbtn primary" id="ha-add-monitor-btn" onclick="showAddHaMonitor()">Add Home Assistant Monitor</button>
+            </div>
+            <div id="ha-monitors-list" class="table-wrap"></div>
+        </div>
+
+        <div id="ha-monitor-form" class="card form-card" style="display: none;">
+            <h2>Add/Edit Home Assistant Monitor</h2>
+            <div class="form-row">
+                <div class="form-group">
+                    <label for="ha-monitor-entity">Entity *</label>
+                    <input type="text" id="ha-monitor-entity" list="ha-entities" autocomplete="off" placeholder="e.g., sensor.roof_battery_voltage" oninput="showHaEntity()" onchange="haEntityPicked()">
+                    <datalist id="ha-entities"></datalist>
+                    <span class="info-text" id="ha-monitor-entity-info"></span>
+                </div>
+                <div class="form-group">
+                    <label for="ha-monitor-attribute">Attribute (optional)</label>
+                    <input type="text" id="ha-monitor-attribute" placeholder="e.g., voltage">
+                    <span class="info-text">Leave blank to read the entity's state.</span>
+                </div>
+            </div>
+            <div class="form-row">
+                <div class="form-group">
+                    <label for="ha-monitor-id">Monitor ID *</label>
+                    <input type="text" id="ha-monitor-id" placeholder="e.g., roof-battery-voltage">
+                </div>
+                <div class="form-group">
+                    <label for="ha-monitor-name">Monitor Name *</label>
+                    <input type="text" id="ha-monitor-name" placeholder="e.g., Roof Battery Voltage">
+                </div>
+            </div>
+            <div class="form-row">
+                <div class="form-group">
+                    <label for="ha-monitor-operator">Comparison Operator *</label>
+                    <select id="ha-monitor-operator">
+                        <option value="greaterthan">Greater Than (&gt;)</option>
+                        <option value="lessthan">Less Than (&lt;)</option>
+                        <option value="equal">Equal (=)</option>
+                    </select>
+                </div>
+                <div class="form-group">
+                    <label for="ha-monitor-threshold">Threshold Value *</label>
+                    <input type="number" step="0.01" id="ha-monitor-threshold" placeholder="e.g., 11.80">
+                </div>
+            </div>
+            <div class="form-group">
+                <label>When the comparison is true</label>
+                <label class="switch-label">
+                    <input type="checkbox" id="ha-monitor-safe-when-true" checked>
+                    <span class="slider"></span>
+                    <span>Monitor reports:</span>
+                    <span class="state" data-on="Safe" data-off="UNSAFE"></span>
+                </label>
+            </div>
+            <div class="form-row">
+                <div class="form-group">
+                    <label for="ha-monitor-timeout">Timeout (seconds)</label>
+                    <input type="number" id="ha-monitor-timeout" value="300">
+                    <span class="info-text">Unsafe if the last reading is older than this. 0 or a negative value disables the timeout.</span>
+                </div>
+                <div class="form-group">
+                    <label for="ha-monitor-hold-time">Hold Time (seconds)</label>
+                    <input type="number" id="ha-monitor-hold-time" value="0" min="0">
+                    <span class="info-text">How long a new state must last before it is used. 0 changes state immediately.</span>
+                </div>
+            </div>
+            <div class="form-group">
+                <label class="switch-label">
+                    <input type="checkbox" id="ha-monitor-reported-time" checked>
+                    <span class="slider"></span>
+                    <span>Detect a sensor that stops reporting:</span>
+                    <span class="state"></span>
+                </label>
+                <span class="info-text">When enabled, the timeout counts from the sensor's last report to Home Assistant. Some integrations (such as MQTT) only report changes, so a steady value can time out: raise the timeout or disable this. When disabled, a dead sensor is only noticed if Home Assistant marks it unavailable.</span>
+            </div>
+            <div class="form-group">
+                <label class="switch-label">
+                    <input type="checkbox" id="ha-monitor-include-in-safety" checked>
+                    <span class="slider"></span>
+                    <span>Safety Monitor:</span>
+                    <span class="state" data-on="Included" data-off="Not included"></span>
+                </label>
+                <span class="info-text">When not included, the monitor still runs and can feed switches, but doesn't affect overall safety.</span>
+            </div>
+            <div class="button-row">
+                <button class="tbtn primary" onclick="saveHaMonitor()">Save</button>
+                <button class="tbtn" onclick="cancelHaMonitor()">Cancel</button>
+            </div>
+        </div>
+
+        <div id="ha-connection" class="card">
+            <h2>Home Assistant Connection</h2>
+            <div class="form-row">
+                <div class="form-group">
+                    <label for="ha-url">URL *</label>
+                    <input type="text" id="ha-url" placeholder="e.g., http://homeassistant.local:8123">
+                </div>
+                <div class="form-group">
+                    <label for="ha-token">Access Token *</label>
+                    <input type="password" id="ha-token" autocomplete="new-password">
+                    <span class="info-text">Create one in Home Assistant under your profile &gt; Security &gt; Long-lived access tokens, preferably for a non-admin user. It is never shown again here.</span>
+                </div>
+            </div>
+            <div class="button-row">
+                <button class="tbtn primary" onclick="saveHaConnection()">Save</button>
+                <button class="tbtn" onclick="testHaConnection()">Test</button>
+                <button class="tbtn danger" id="ha-remove-btn" onclick="removeHaConnection()" hidden>Delete</button>
+                <span id="ha-connection-result"></span>
+            </div>
         </div>
     </div>
 
@@ -1185,6 +1302,7 @@
 
     <script src="js/starfield.js"></script>
     <script src="js/app.js"></script>
+    <script src="js/homeassistant.js"></script>
     <script src="js/weather.js"></script>
 </body>
 </html>
