@@ -111,7 +111,7 @@ The application is organized into distinct modules with clear separation of conc
 
 **`src/logging.rs`** - Debug logging to files
 - `DebugLogger` writes timestamped logs to `logs/` directory when enabled
-- The 30 s logging task in `main.rs` logs the same overall state as `IsSafe` (`overall_is_safe`), with each weather monitor as a `weather-<device>` row (`WeatherMonitorStatus::to_monitor_status`)
+- The 30 s logging task in `main.rs` logs the same overall state as `IsSafe` (`overall_is_safe`), with each weather threshold as a `weather-<device>-<property>` row
 
 ### State Management Architecture
 
@@ -155,7 +155,9 @@ WeatherService
 
 The `MonitorState::is_safe()` method implements complex logic to handle initialization and state transitions:
 
-1. **No monitors configured** → UNSAFE (cannot determine safety)
+1. **No monitors configured** → UNSAFE (cannot determine safety), unless weather thresholds count toward safety:
+   `overall_is_safe` then uses weather alone (`MonitorState::safety()` is `None`). Monitors that are configured and
+   counted but failed to start are UNSAFE, never `None`
 2. **Monitors initializing (no data yet):**
    - If ANY monitor with data is UNSAFE → UNSAFE immediately
    - If all monitors with data are SAFE but some initializing → Hold last stable state (default UNSAFE)
@@ -197,8 +199,8 @@ This prevents brief UNSAFE blips when adding/removing monitors.
 - `GET /api/v1/safetymonitor/0/issafe` - Returns overall safety (aggregates all monitors)
   - When unsafe, `Comments.UnsafeMonitors` lists why: MQTT/Alpaca monitors (`MonitorState::get_safety_comments`), then
     each failing weather threshold (`WeatherMonitorManager::safety_comments`), e.g. `Wind Gust` / `12.4 m/s, safe when < 10`.
-    Thresholds from a source carry its name (`Wind Speed (Tempest)`); a weather monitor still unsafe for another reason
-    (no data, or safe again but inside its hold time) gets one `Weather` entry
+    Thresholds from a source carry its name (`Wind Speed (Tempest)`); one without data, or safe again but inside its
+    hold time, says so
 - `PUT /api/v1/safetymonitor/0/connected` - Set device connected state
 - Standard ASCOM common properties (name, description, driverinfo, etc.)
 
@@ -346,8 +348,10 @@ The aggregate device and individual weather sources can optionally enable safety
 
 When enabled, weather thresholds are evaluated by `WeatherMonitorManager` and contribute to overall safety status.
 A configured threshold with no data for its property, or data older than its timeout, is UNSAFE immediately
-(bypassing hold time). New monitors start UNSAFE and commit their first complete reading immediately (`apply_evaluation`); on config changes
-monitors keep their committed state and hold time.
+(bypassing hold time). Each threshold is a monitor of its own (`WeatherThresholdStatus`, ID `weather-<device>-<property>`)
+with its own committed state and hold timer. New ones start UNSAFE and commit their first fresh reading immediately; on config changes
+thresholds keep their committed state and running hold time.
+`include_in_safety: false` on a threshold keeps it checked and shown but leaves it out of `IsSafe`, the UDP broadcast and the comments.
 
 ### Config Migration
 
@@ -371,7 +375,8 @@ Delete, and `Label: Enabled/Disabled` toggles. The starfield background is Llama
 - Toggles are `<label class="switch-label"><input type="checkbox"><span class="slider"></span><span>Label:</span><span class="state"></span></label>`;
   the state word comes from CSS (`data-on` / `data-off` override Enabled / Disabled), so it follows the checkbox however it is set
 - `refreshStatus()` is the page's only status poll (5 s): it fetches `/api/status`, `/api/groups/status` and `/api/weather/status`
-  and renders the status bar and the Status tab. `/api/status` also returns the `version` shown under the title
+  and renders the status bar and the Status tab. Weather thresholds are in `/api/status` as `weather_monitors` and shown in the
+  Monitors table (Safety toggle only: `POST /api/monitors/weather/:id/toggle-safety`). `/api/status` also returns the `version` shown under the title
 - Actions on the Status page (Run / Safety toggles, Connect) go through `changeThenRefresh(fn)`: polls that overlap a
   change aren't drawn (their data may predate it and would flip a toggle back), and a fresh poll runs when it finishes
 - Navigation: three pages (`PAGES` in `app.js`): **Status**, **Data Sources** (sub-tabs MQTT, Alpaca, Home Assistant, Weather) and

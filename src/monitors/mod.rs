@@ -42,6 +42,9 @@ pub struct MonitorState {
     /// Last known safe state before monitor reconfiguration
     /// Holds true if we were safe, false otherwise. None means never determined.
     last_stable_safe_state: Option<bool>,
+    /// The config has enabled monitors that count toward safety, whether or not they
+    /// could be started. True until `initialize` has read the config.
+    safety_monitors_configured: bool,
 }
 
 impl MonitorState {
@@ -52,10 +55,15 @@ impl MonitorState {
             homeassistant_manager: HomeAssistantMonitorManager::new(),
             groups: HashMap::new(),
             last_stable_safe_state: None,
+            safety_monitors_configured: true,
         }
     }
 
     pub async fn initialize(&mut self, config: &AppConfig) -> Result<()> {
+        self.safety_monitors_configured = config.mqtt_monitors.values().any(|m| m.enabled && m.include_in_safety)
+            || config.alpaca_monitors.values().any(|m| m.enabled && m.include_in_safety)
+            || config.home_assistant_monitors.values().any(|m| m.enabled && m.include_in_safety);
+
         // Initialize MQTT monitors (only enabled ones)
         for (_, mqtt_config) in &config.mqtt_monitors {
             if !mqtt_config.enabled {
@@ -135,7 +143,14 @@ impl MonitorState {
         Ok(())
     }
 
-    pub fn is_safe(&self) -> bool {
+    /// Safety of these monitors, or None when the config has none that count toward it,
+    /// so weather can decide alone. Configured monitors that failed to start are UNSAFE,
+    /// not None.
+    pub fn safety(&self) -> Option<bool> {
+        self.safety_monitors_configured.then(|| self.is_safe())
+    }
+
+    fn is_safe(&self) -> bool {
         let all_statuses = self.get_all_statuses();
 
         // Filter to only monitors that should contribute to safety

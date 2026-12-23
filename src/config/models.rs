@@ -793,6 +793,23 @@ impl WeatherSafetyThresholds {
         .filter_map(|(property, threshold)| threshold.as_ref().map(|t| (property, t)))
         .collect()
     }
+
+    /// The configured threshold for a property, to change it
+    pub fn threshold_mut(&mut self, property: WeatherProperty) -> Option<&mut ThresholdConfig> {
+        match property {
+            WeatherProperty::Temperature => self.temperature.as_mut(),
+            WeatherProperty::Humidity => self.humidity.as_mut(),
+            WeatherProperty::SkyBrightness => self.sky_brightness.as_mut(),
+            WeatherProperty::WindSpeed => self.wind_speed.as_mut(),
+            WeatherProperty::WindGust => self.wind_gust.as_mut(),
+            WeatherProperty::RainRate => self.rain_rate.as_mut(),
+            WeatherProperty::SkyQuality => self.sky_quality.as_mut(),
+            WeatherProperty::SkyTemperature => self.sky_temperature.as_mut(),
+            WeatherProperty::CloudCover => self.cloud_cover.as_mut(),
+            WeatherProperty::DewPoint | WeatherProperty::Pressure | WeatherProperty::WindDirection
+            | WeatherProperty::SolarRadiation | WeatherProperty::UvIndex => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -802,6 +819,8 @@ pub struct ThresholdConfig {
     pub safe_when_true: bool,
     #[serde(default)]
     pub timeout_seconds: Option<i64>, // Per-measurement timeout (overrides global if set, <0 = ignore timeout)
+    #[serde(default = "default_include_in_safety")]
+    pub include_in_safety: bool, // Count toward overall safety (default true); still checked and shown when off
 }
 
 fn default_ecowitt_poll_interval() -> u64 {

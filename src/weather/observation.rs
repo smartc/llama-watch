@@ -88,6 +88,26 @@ impl WeatherProperty {
         }
     }
 
+    /// Name in the configuration (the serde name), e.g. "wind_gust"
+    pub fn key(self) -> &'static str {
+        match self {
+            WeatherProperty::Temperature => "temperature",
+            WeatherProperty::Humidity => "humidity",
+            WeatherProperty::DewPoint => "dew_point",
+            WeatherProperty::Pressure => "pressure",
+            WeatherProperty::WindSpeed => "wind_speed",
+            WeatherProperty::WindGust => "wind_gust",
+            WeatherProperty::WindDirection => "wind_direction",
+            WeatherProperty::RainRate => "rain_rate",
+            WeatherProperty::SkyBrightness => "sky_brightness",
+            WeatherProperty::SkyQuality => "sky_quality",
+            WeatherProperty::SkyTemperature => "sky_temperature",
+            WeatherProperty::CloudCover => "cloud_cover",
+            WeatherProperty::SolarRadiation => "solar_radiation",
+            WeatherProperty::UvIndex => "uv_index",
+        }
+    }
+
     pub fn unit(self) -> &'static str {
         match self {
             WeatherProperty::Temperature | WeatherProperty::DewPoint | WeatherProperty::SkyTemperature => "°C",
