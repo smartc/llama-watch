@@ -39,6 +39,8 @@
     }
   },
   "alpaca_monitors": {},
+  "home_assistant": null,
+  "home_assistant_monitors": {},
   "monitor_groups": {
     "cloud_agreement": {
       "id": "cloud_agreement",

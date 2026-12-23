@@ -3,6 +3,7 @@ let config = {
     mqtt_servers: {},
     mqtt_monitors: {},
     alpaca_monitors: {},
+    home_assistant_monitors: {},
     monitor_groups: {},
     switches: {},
     switch_device: {
@@ -89,7 +90,14 @@ function pendingRemaining(pendingSince, holdSeconds) {
     return Math.max(0, holdSeconds - elapsed);
 }
 
-// The status cell of a safety monitor (MQTT or Alpaca)
+// Per monitor type (MonitorStatus.monitor_type): its label, config section and API path
+function monitorKind(monitorType) {
+    if (monitorType === 'MQTT') return { label: 'MQTT', section: 'mqtt_monitors', path: 'mqtt' };
+    if (monitorType === 'Home Assistant') return { label: 'Home Assistant', section: 'home_assistant_monitors', path: 'homeassistant' };
+    return { label: 'Alpaca', section: 'alpaca_monitors', path: 'alpaca' };
+}
+
+// The status cell of a safety monitor
 function monitorStateHtml(m) {
     if (!m.enabled) return stateHtml('gray', 'Disabled');
     if (!m.last_update && m.current_value == null) return stateHtml('gray', 'Not seen');
@@ -112,7 +120,7 @@ function monitorStateHtml(m) {
 
 const PAGES = {
     status: ['status'],
-    sources: ['mqtt', 'alpaca', 'weather-devices'],
+    sources: ['mqtt', 'alpaca', 'homeassistant', 'weather-devices'],
     settings: ['general', 'monitor-groups', 'switches', 'broadcast']
 };
 // Tab names from before the Data Sources / Settings pages, so old links still work
@@ -185,6 +193,8 @@ const FORMS = {
     'mqtt-server-form': { name: 'the MQTT server', popup: true, save: () => saveMqttServer(), discard: () => cancelMqttServer() },
     'mqtt-monitor-form': { name: 'the MQTT monitor', popup: true, save: () => saveMqttMonitor(), discard: () => cancelMqttMonitor() },
     'alpaca-monitor-form': { name: 'the Alpaca monitor', popup: true, save: () => saveAlpacaMonitor(), discard: () => cancelAlpacaMonitor() },
+    'ha-monitor-form': { name: 'the Home Assistant monitor', popup: true, save: () => saveHaMonitor(), discard: () => cancelHaMonitor() },
+    'ha-connection': { name: 'the Home Assistant connection', save: () => saveHaConnection(), discard: () => renderHaConnection() },
     'monitor-group-form': { name: 'the safety group', popup: true, save: () => saveMonitorGroup(), discard: () => cancelMonitorGroup() },
     'switch-form': { name: 'the switch', popup: true, save: () => saveSwitch(), discard: () => cancelSwitch() },
     'weather-device-form': { name: 'the weather device', popup: true, save: () => saveWeatherDevice(), discard: () => cancelWeatherDevice() },
@@ -339,6 +349,7 @@ async function loadConfig() {
     try {
         const response = await fetch('/api/config');
         config = await response.json();
+        await loadHaConnection();
         renderAll();
     } catch (error) {
         showNotification('Failed to load configuration', 'error');
@@ -508,7 +519,7 @@ function renderAscomStatus(status) {
 
 // Comparison text for a monitor, e.g. "< 12" plus whether that is safe
 function monitorConditionHtml(m) {
-    const cfg = (m.monitor_type === 'MQTT' ? config.mqtt_monitors : config.alpaca_monitors)[m.id];
+    const cfg = (config[monitorKind(m.monitor_type).section] || {})[m.id];
     return cfg ? conditionText(cfg) : m.threshold.toFixed(2);
 }
 
@@ -525,7 +536,7 @@ function monitorRowHtml(m) {
     const id = escapeHtml(m.id);
     return `<tr${m.enabled ? '' : ' class="off"'}>` +
         `<td class="nowrap">${monitorStateHtml(m)}</td>` +
-        `<td>${escapeHtml(m.name)} <span class="tag">${m.monitor_type === 'MQTT' ? 'MQTT' : 'Alpaca'}</span>${errorHtml}</td>` +
+        `<td>${escapeHtml(m.name)} <span class="tag">${monitorKind(m.monitor_type).label}</span>${errorHtml}</td>` +
         `<td class="num"${payloadTitle}>${value}</td>` +
         `<td class="nowrap">${monitorConditionHtml(m)}</td>` +
         `<td class="nowrap">${agoHtml(m.last_update)}</td>` +
@@ -563,12 +574,14 @@ function renderAll() {
     renderMqttServers();
     renderMqttMonitors();
     renderAlpacaMonitors();
+    renderHaMonitors();
     renderMonitorGroups();
     renderSwitches();
     // Settings cards with unsaved edits keep what the user typed
     // Settings cards being edited keep their values; the others show the new config
     const settingsCards = {
         'settings-general': renderSettings,
+        'ha-connection': renderHaConnection,
         'settings-switch-device': renderSwitchDeviceSettings,
         'settings-broadcast': renderSafetyBroadcastSettings
     };
@@ -580,9 +593,7 @@ function renderAll() {
 // Toggle monitor enabled/disabled
 async function toggleMonitor(id, monitorType, enabled) {
     return changeThenRefresh(async () => {
-        const endpoint = monitorType === 'MQTT'
-            ? `/api/monitors/mqtt/${id}/toggle`
-            : `/api/monitors/alpaca/${id}/toggle`;
+        const endpoint = `/api/monitors/${monitorKind(monitorType).path}/${id}/toggle`;
 
         try {
             const response = await fetch(endpoint, {
@@ -608,9 +619,7 @@ async function toggleMonitor(id, monitorType, enabled) {
 // Toggle monitor include_in_safety (separate from enabled)
 async function toggleMonitorSafety(id, monitorType, includeInSafety) {
     return changeThenRefresh(async () => {
-        const endpoint = monitorType === 'MQTT'
-            ? `/api/monitors/mqtt/${id}/toggle-safety`
-            : `/api/monitors/alpaca/${id}/toggle-safety`;
+        const endpoint = `/api/monitors/${monitorKind(monitorType).path}/${id}/toggle-safety`;
 
         try {
             const response = await fetch(endpoint, {
@@ -1566,13 +1575,15 @@ function toggleSwitchLogicOptions() {
     document.getElementById('switch-min-count-group').style.display = logic === 'min_of' ? 'block' : 'none';
 }
 
-// Checkbox list of all MQTT and Alpaca monitors, for group members and switch sources
+// Checkbox list of all MQTT, Alpaca and Home Assistant monitors, for group members and switch sources
 function monitorCheckListHtml(checkboxClass) {
     const mqttMonitors = Object.values(config.mqtt_monitors || {});
     const alpacaMonitors = Object.values(config.alpaca_monitors || {});
 
-    if (mqttMonitors.length === 0 && alpacaMonitors.length === 0) {
-        return emptyHtml('No monitors available. Create MQTT or Alpaca monitors first.');
+    const haMonitors = Object.values(config.home_assistant_monitors || {});
+
+    if (mqttMonitors.length + alpacaMonitors.length + haMonitors.length === 0) {
+        return emptyHtml('No monitors available. Create one under Data Sources first.');
     }
 
     const section = (title, monitors) => monitors.length === 0 ? '' :
@@ -1582,7 +1593,8 @@ function monitorCheckListHtml(checkboxClass) {
                 <span>${escapeHtml(m.name)}<span class="muted">${escapeHtml(m.id)}</span></span>
             </label>`).join('');
 
-    return section('MQTT Monitors', mqttMonitors) + section('Alpaca Monitors', alpacaMonitors);
+    return section('MQTT Monitors', mqttMonitors) + section('Alpaca Monitors', alpacaMonitors) +
+        section('Home Assistant Monitors', haMonitors);
 }
 
 function populateSwitchSources() {

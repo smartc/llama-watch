@@ -43,10 +43,11 @@ async fn main() -> Result<()> {
     // Load configuration
     let config = load_config().await?;
     info!(
-        "Loaded configuration: {} MQTT servers, {} MQTT monitors, {} Alpaca monitors, {} weather devices, {} switches",
+        "Loaded configuration: {} MQTT servers, {} MQTT monitors, {} Alpaca monitors, {} Home Assistant monitors, {} weather devices, {} switches",
         config.mqtt_servers.len(),
         config.mqtt_monitors.len(),
         config.alpaca_monitors.len(),
+        config.home_assistant_monitors.len(),
         config.weather_devices.len(),
         config.switches.len()
     );

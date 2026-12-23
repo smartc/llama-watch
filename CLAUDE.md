@@ -76,6 +76,9 @@ The application is organized into distinct modules with clear separation of conc
 - `mod.rs` - `MonitorState` aggregates all monitor types and determines overall safety
 - `mqtt_monitor.rs` - `MqttMonitorManager` manages MQTT topic subscriptions and evaluates JSON path conditions
 - `alpaca_monitor.rs` - `AlpacaMonitorManager` polls ASCOM Alpaca device properties
+- `homeassistant_monitor.rs` - `HomeAssistantClient` (REST, no redirects) and `HomeAssistantMonitorManager`, which polls
+  `/api/states/<entity_id>` every 10 s. Readings are aged from the entity's `last_reported` unless `use_reported_time` is
+  off. Hold time and timeout logic is shared code in `mod.rs` (`apply_reading`, `current_status`)
 
 **`src/weather/`** - Weather device implementations
 - `observation.rs` - `WeatherProperty`, source-independent `WeatherObservation` (metric units), `WeatherStore` (latest observation per station)
@@ -118,7 +121,8 @@ The application uses a sophisticated state sharing pattern:
 // Core monitor state - determines overall safety
 Arc<RwLock<MonitorState>>
   ├─ MqttMonitorManager (manages N MQTT monitors)
-  └─ AlpacaMonitorManager (manages N Alpaca monitors)
+  ├─ AlpacaMonitorManager (manages N Alpaca monitors)
+  └─ HomeAssistantMonitorManager (manages N Home Assistant monitors)
 
 // Weather data pipeline
 TempestListener (UDP) ─┐
@@ -313,6 +317,12 @@ JSON path extraction uses the `jsonpath-rust` crate:
 - Optional `$` prefix: `$.Volts.1` (both work)
 - If `json_path` is `None`, expects raw numeric MQTT payload
 
+### Home Assistant Monitor Configuration
+
+`home_assistant` holds the one connection (`url` reduced to its origin, `token`); `home_assistant_monitors` holds the
+monitors (`entity_id`, optional `attribute`, and the usual threshold fields). Their IDs must not be used by an MQTT or
+Alpaca monitor, since groups and switches look monitors up by ID alone.
+
 ### Weather Device Safety Thresholds
 
 The aggregate device and individual weather sources can optionally enable safety monitoring
@@ -364,7 +374,7 @@ Delete, and `Label: Enabled/Disabled` toggles. The starfield background is Llama
   and renders the status bar and the Status tab. `/api/status` also returns the `version` shown under the title
 - Actions on the Status page (Run / Safety toggles, Connect) go through `changeThenRefresh(fn)`: polls that overlap a
   change aren't drawn (their data may predate it and would flip a toggle back), and a fresh poll runs when it finishes
-- Navigation: three pages (`PAGES` in `app.js`): **Status**, **Data Sources** (sub-tabs MQTT, Alpaca, Weather) and
+- Navigation: three pages (`PAGES` in `app.js`): **Status**, **Data Sources** (sub-tabs MQTT, Alpaca, Home Assistant, Weather) and
   **Settings** (General, Safety Groups, ASCOM Switches, UDP Broadcast). Markup is `#page-<page>` containing `.tabs` and
   `#tab-<tab>`; `switchTab(name)` takes a page or a tab, the URL hash holds the tab, and each page remembers its last tab.
   Run code when a tab is shown with `tabShownHooks['<tab>'] = fn` (the Weather tab loads its devices this way)
@@ -381,6 +391,10 @@ Delete, and `Label: Enabled/Disabled` toggles. The starfield background is Llama
 - `POST /config` - Update configuration (does not reload monitors)
 - `POST /reload` - Reload monitors from current config (call after saving config)
 - `GET /status` - Get all monitor statuses
+- `GET|PUT|DELETE /api/homeassistant` - Home Assistant connection. The token is write-only: GET returns `{url, token_set}`,
+  `GET /api/config` always has `home_assistant: null`, and `POST /api/config` ignores that field and keeps the saved
+  connection. The saved token is only ever sent to the saved URL (`resolve_connection`)
+- `POST /api/homeassistant/entities` - `{url, token}` → numeric entities (connection test and entity picker)
 - `GET /logs` - List available log files (when logging enabled)
 - `GET|POST /api/weather/devices`, `GET|PUT|DELETE /api/weather/devices/:id`, `POST .../:id/toggle` - Weather sources (POST with `device_number: 0` assigns the next free number; a new source is appended to an explicit aggregate `source_priority`)
 - `POST /api/weather/alpaca/detect` - `{host, port, device_number}` → properties an Alpaca ObservingConditions device implements

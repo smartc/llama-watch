@@ -9,6 +9,7 @@ A Rust-based ASCOM Alpaca Safety Monitor that monitors multiple MQTT feeds and A
 - **ASCOM Alpaca Safety Monitor Interface**: Full implementation of the ASCOM Alpaca SafetyMonitor device specification
 - **MQTT Monitoring**: Monitor any number of MQTT topics with JSON path extraction
 - **ASCOM Alpaca Endpoint Monitoring**: Monitor other ASCOM Alpaca devices and properties
+- **Home Assistant Monitoring**: Monitor Home Assistant entities, e.g. battery voltages
 - **ASCOM Alpaca ObservingConditions**: Combine weather data from Tempest, Ecowitt, other Alpaca ObservingConditions devices and Weather Underground into one aggregate device, with automatic fallback between sources and weather safety thresholds. See [WEATHER.md](WEATHER.md)
 - **Flexible Threshold Comparisons**: Support for `>`, `<`, and `==` operators
 - **JSON Path Extraction**: Extract specific values from nested JSON objects in MQTT messages
@@ -158,6 +159,25 @@ Monitor one switch of an ASCOM Alpaca Switch device (e.g. a "Cloudy" switch):
 
 Switch monitors need no property. Older configs that set one keep working and read switch 0.
 
+### Home Assistant Monitors
+
+Monitor any Home Assistant entity with a numeric state, or a numeric attribute of an entity.
+
+1. In Home Assistant, create a long-lived access token (profile > Security), preferably for a non-admin user.
+2. Under **Data Sources > Home Assistant**, enter the URL (e.g. `http://homeassistant.local:8123`) and the token, and save.
+3. Add a monitor and pick the entity.
+
+Entities are read every 10 seconds. `unavailable`, `unknown` and non-numeric values count as failed reads: the last
+good reading is kept until the timeout, then the monitor is UNSAFE. With the timeout disabled (0 or negative) there is
+no grace period: any failed read is UNSAFE at once.
+
+By default the timeout counts from the entity's last report to Home Assistant (`use_reported_time`), so a sensor that
+goes quiet is noticed even though Home Assistant still returns its old value. Integrations that only report changes,
+such as MQTT, can time out on a steady value: raise the timeout or turn the option off.
+
+The token is stored in `config.json` in plain text and is never returned by the web API. Changing the URL requires
+entering the token again.
+
 ### Comparison Logic
 
 The `Safe when TRUE` checkbox controls the safety logic:
@@ -237,6 +257,8 @@ Configuration is stored in `config.json` in the working directory:
     }
   },
   "alpaca_monitors": {},
+  "home_assistant": null,
+  "home_assistant_monitors": {},
   "server_port": 8080,
   "device_name": "LLAMA Safety Monitor"
 }

@@ -1,11 +1,14 @@
 pub mod alpaca_monitor;
+pub mod homeassistant_monitor;
 pub mod mqtt_monitor;
 
 use anyhow::Result;
+use chrono::{DateTime, Utc};
 use std::collections::{HashMap, HashSet};
 
 use crate::config::models::{AppConfig, GroupLogic, MonitorGroupConfig, MonitorStatus};
 use alpaca_monitor::AlpacaMonitorManager;
+use homeassistant_monitor::{HomeAssistantClient, HomeAssistantMonitorManager};
 use mqtt_monitor::MqttMonitorManager;
 
 /// Status of a monitor group
@@ -33,6 +36,7 @@ pub struct GroupMemberStatus {
 pub struct MonitorState {
     mqtt_manager: MqttMonitorManager,
     alpaca_manager: AlpacaMonitorManager,
+    homeassistant_manager: HomeAssistantMonitorManager,
     /// Monitor groups configuration
     groups: HashMap<String, MonitorGroupConfig>,
     /// Last known safe state before monitor reconfiguration
@@ -45,6 +49,7 @@ impl MonitorState {
         Self {
             mqtt_manager: MqttMonitorManager::new(),
             alpaca_manager: AlpacaMonitorManager::new(),
+            homeassistant_manager: HomeAssistantMonitorManager::new(),
             groups: HashMap::new(),
             last_stable_safe_state: None,
         }
@@ -73,6 +78,14 @@ impl MonitorState {
                 .await?;
         }
 
+        // Initialize Home Assistant monitors (only enabled ones)
+        if let Some(connection) = &config.home_assistant {
+            let client = HomeAssistantClient::new(connection.clone())?;
+            for ha_config in config.home_assistant_monitors.values().filter(|m| m.enabled) {
+                self.homeassistant_manager.add_monitor(ha_config.clone(), client.clone());
+            }
+        }
+
         // Load monitor groups
         self.groups = config.monitor_groups.clone();
 
@@ -96,10 +109,12 @@ impl MonitorState {
         // Shutdown all existing monitors
         self.mqtt_manager.shutdown().await;
         self.alpaca_manager.shutdown().await;
+        self.homeassistant_manager.shutdown().await;
 
         // Clear and reinitialize
         self.mqtt_manager = MqttMonitorManager::new();
         self.alpaca_manager = AlpacaMonitorManager::new();
+        self.homeassistant_manager = HomeAssistantMonitorManager::new();
         self.groups = HashMap::new();
 
         // Initialize with new config
@@ -111,7 +126,10 @@ impl MonitorState {
             if let Some(_) = self.mqtt_manager.restore_state(&id, &old_status) {
                 continue;
             }
-            self.alpaca_manager.restore_state(&id, &old_status);
+            if self.alpaca_manager.restore_state(&id, &old_status).is_some() {
+                continue;
+            }
+            self.homeassistant_manager.restore_state(&id, &old_status);
         }
 
         Ok(())
@@ -359,9 +377,76 @@ impl MonitorState {
         let mut statuses = Vec::new();
         statuses.extend(self.mqtt_manager.get_statuses());
         statuses.extend(self.alpaca_manager.get_statuses());
+        statuses.extend(self.homeassistant_manager.get_statuses());
         statuses
     }
 
+}
+
+/// Record a good reading. The first reading, and any with no hold time, is committed at
+/// once; later changes must last `hold_time_seconds` first.
+pub(crate) fn apply_reading(
+    s: &mut MonitorStatus,
+    value: f64,
+    is_safe: bool,
+    measured_at: DateTime<Utc>,
+    now: DateTime<Utc>,
+) {
+    let commit_now = s.hold_time_seconds == 0 || s.last_update.is_none() || is_safe == s.is_safe;
+    s.current_value = Some(value);
+    s.last_update = Some(measured_at);
+    s.error = None;
+    s.warning = None;
+    if commit_now {
+        s.is_safe = is_safe;
+        s.pending_is_safe = None;
+        s.pending_since = None;
+    } else if s.pending_is_safe != Some(is_safe) {
+        s.pending_is_safe = Some(is_safe);
+        s.pending_since = Some(now);
+    } else {
+        commit_elapsed_hold(s, now);
+    }
+}
+
+fn commit_elapsed_hold(s: &mut MonitorStatus, now: DateTime<Utc>) {
+    if let (Some(pending), Some(since)) = (s.pending_is_safe, s.pending_since) {
+        if now.signed_duration_since(since).num_seconds() >= s.hold_time_seconds as i64 {
+            s.is_safe = pending;
+            s.pending_is_safe = None;
+            s.pending_since = None;
+        }
+    }
+}
+
+/// A monitor's status now: commits a change whose hold time has passed, and reports
+/// UNSAFE when the last reading is older than the timeout (`timeout_seconds` > 0).
+pub(crate) fn current_status(
+    status: &parking_lot::RwLock<MonitorStatus>,
+    timeout_seconds: i64,
+    now: DateTime<Utc>,
+) -> MonitorStatus {
+    let mut s = {
+        let mut s = status.write();
+        commit_elapsed_hold(&mut s, now);
+        s.clone()
+    };
+    match s.last_update {
+        Some(last) if timeout_seconds > 0 => {
+            let elapsed = now.signed_duration_since(last).num_seconds();
+            if elapsed > timeout_seconds {
+                s.is_safe = false;
+                s.error = Some(timeout_error(elapsed, timeout_seconds, s.warning.as_deref()));
+                s.warning = None;
+            }
+        }
+        // Keep the reason when the first read failed (e.g. a rejected token)
+        None if timeout_seconds >= 0 && s.error.is_none() => {
+            s.error = Some("No data received yet".to_string());
+        }
+        _ => {}
+    }
+    s
 }
 
 /// Record a failed read: a lost connection, a failed poll or a payload that
@@ -429,6 +514,28 @@ mod read_failure_tests {
             include_in_safety: true,
             warning: None,
         }
+    }
+
+    #[test]
+    fn hold_time_delays_changes_but_not_the_first_reading() {
+        let t0 = Utc::now();
+        let at = |secs| t0 + Duration::seconds(secs);
+        let lock = parking_lot::RwLock::new(status(false, None));
+
+        apply_reading(&mut lock.write(), 13.0, true, t0, t0);
+        assert!(current_status(&lock, 300, t0).is_safe);
+
+        // Drops: held for 60 s, then committed
+        apply_reading(&mut lock.write(), 11.0, false, at(10), at(10));
+        let s = current_status(&lock, 300, at(69));
+        assert!(s.is_safe && s.pending_is_safe == Some(false));
+        assert!(!current_status(&lock, 300, at(70)).is_safe);
+
+        // A dip shorter than the hold time never commits
+        apply_reading(&mut lock.write(), 13.0, true, at(80), at(80));
+        apply_reading(&mut lock.write(), 11.0, false, at(90), at(90));
+        let s = current_status(&lock, 300, at(200));
+        assert!(!s.is_safe && s.pending_is_safe.is_none());
     }
 
     #[test]
