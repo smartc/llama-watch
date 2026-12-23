@@ -351,7 +351,7 @@ monitors keep their committed state and hold time.
 
 ### Config Migration
 
-`AppConfig::migrate()` runs on load and on `POST /api/config`. Configs without `weather_aggregate` are upgraded:
+`AppConfig::migrate()` runs on load. Configs without `weather_aggregate` are upgraded:
 the old weather device 0 becomes a source with the next free number and the aggregate takes over its name,
 description, auto-connect and safety thresholds. The original file is saved as `config.json.pre-weather-aggregate.bak`.
 
@@ -388,7 +388,8 @@ Delete, and `Label: Enabled/Disabled` toggles. The starfield background is Llama
 
 **Key API endpoints:**
 - `GET /config` - Retrieve current configuration
-- `POST /config` - Update configuration (does not reload monitors)
+- `POST /config` - Update configuration and reload monitors. Weather sources and the aggregate in the request are
+  ignored and the current ones kept (`keep_separate_sections`), since the page's copy may be older; use the weather endpoints
 - `POST /reload` - Reload monitors from current config (call after saving config)
 - `GET /status` - Get all monitor statuses
 - `GET|PUT|DELETE /api/homeassistant` - Home Assistant connection. The token is write-only: GET returns `{url, token_set}`,

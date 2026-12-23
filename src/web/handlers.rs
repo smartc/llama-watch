@@ -41,16 +41,24 @@ pub async fn get_config(
     Json(config)
 }
 
-// POST /api/config - Update configuration
+/// Keep the sections `POST /api/config` doesn't change, whatever the request holds. The
+/// web UI posts the whole config as it was when the page loaded, so these may be out of date:
+/// weather has its own endpoints, and `GET /api/config` leaves out the Home Assistant connection.
+fn keep_separate_sections(new_config: &mut AppConfig, current: &AppConfig) {
+    new_config.home_assistant = current.home_assistant.clone();
+    new_config.weather_devices = current.weather_devices.clone();
+    new_config.weather_aggregate = current.weather_aggregate.clone();
+}
+
+// POST /api/config - Update configuration, except weather and the Home Assistant connection
 pub async fn update_config(
     State(state): State<SharedWebState>,
     Json(mut new_config): Json<AppConfig>,
 ) -> Result<StatusCode, (StatusCode, String)> {
-    // Accept configs in the pre-aggregate weather layout
-    new_config.migrate();
-
-    // GET /api/config leaves out the Home Assistant connection, so keep the current one
-    new_config.home_assistant = state.config.read().await.home_assistant.clone();
+    // Locked until the new config is in place, so a weather change made meanwhile isn't
+    // lost, but not while monitors reload: /api/status takes these two locks the other way round
+    let mut config = state.config.write().await;
+    keep_separate_sections(&mut new_config, &config);
 
     // Validate configuration
     if let Err(e) = new_config.validate() {
@@ -61,6 +69,8 @@ pub async fn update_config(
     if let Err(e) = save_config(&new_config).await {
         return Err((StatusCode::INTERNAL_SERVER_ERROR, e.to_string()));
     }
+    *config = new_config.clone();
+    drop(config);
 
     // Reload monitors with new configuration
     let mut monitor_state = state.monitor_state.write().await;
@@ -74,12 +84,6 @@ pub async fn update_config(
         let mut manager = switch_manager.write().await;
         manager.reload(&new_config);
     }
-
-    // Update in-memory configuration
-    *state.config.write().await = new_config;
-
-    // Rebuild weather devices, monitors and polled sources
-    state.weather.apply_config().await;
 
     Ok(StatusCode::OK)
 }
@@ -1273,4 +1277,22 @@ pub async fn delete_monitor_group(
     }
 
     Ok(StatusCode::OK)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn posted_config_keeps_the_current_weather_settings() {
+        let mut current = AppConfig::new();
+        current.weather_aggregate = Some(WeatherAggregateConfig { name: "Current".to_string(), ..Default::default() });
+        let mut posted = AppConfig::new();
+        posted.location = "New".to_string();
+        posted.weather_aggregate = Some(WeatherAggregateConfig { name: "Old".to_string(), ..Default::default() });
+
+        keep_separate_sections(&mut posted, &current);
+        assert_eq!(posted.weather_aggregate.unwrap().name, "Current");
+        assert_eq!(posted.location, "New");
+    }
 }
