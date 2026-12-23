@@ -168,7 +168,8 @@ Monitor any Home Assistant entity with a numeric state, or a numeric attribute o
 3. Add a monitor and pick the entity.
 
 Entities are read every 10 seconds. `unavailable`, `unknown` and non-numeric values count as failed reads: the last
-good reading is kept until the timeout, then the monitor is UNSAFE.
+good reading is kept until the timeout, then the monitor is UNSAFE. With the timeout disabled (0 or negative) there is
+no grace period: any failed read is UNSAFE at once.
 
 By default the timeout counts from the entity's last report to Home Assistant (`use_reported_time`), so a sensor that
 goes quiet is noticed even though Home Assistant still returns its old value. Integrations that only report changes,

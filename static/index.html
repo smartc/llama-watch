@@ -426,7 +426,7 @@
                 <div class="form-group">
                     <label for="ha-monitor-timeout">Timeout (seconds)</label>
                     <input type="number" id="ha-monitor-timeout" value="300">
-                    <span class="info-text">Unsafe if the last reading is older than this. 0 or a negative value disables the timeout.</span>
+                    <span class="info-text">Unsafe if the last reading is older than this. Until then, a failed read keeps the last reading. 0 or a negative value disables the timeout, but then any failed read is unsafe at once.</span>
                 </div>
                 <div class="form-group">
                     <label for="ha-monitor-hold-time">Hold Time (seconds)</label>
