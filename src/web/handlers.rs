@@ -88,11 +88,14 @@ pub async fn update_config(
 pub async fn get_status(
     State(state): State<SharedWebState>,
 ) -> Json<serde_json::Value> {
-    let monitor_state = state.monitor_state.read().await;
+    // Release each lock before taking the next: handlers that change the config hold it while
+    // waiting for the monitors, and the switches below lock the monitors again
+    let (mut statuses, is_safe) = {
+        let monitor_state = state.monitor_state.read().await;
+        let is_safe = overall_is_safe(&monitor_state, &state.weather.monitors).await;
+        (monitor_state.get_all_statuses(), is_safe)
+    };
     let config = state.config.read().await;
-
-    let mut statuses = monitor_state.get_all_statuses();
-    let is_safe = overall_is_safe(&monitor_state, &state.weather.monitors).await;
 
     // Get ASCOM connected status
     let is_connected = state.safety_monitor.is_connected(&state.monitor_state).await;
@@ -159,6 +162,8 @@ pub async fn get_status(
             });
         }
     }
+
+    drop(config);
 
     // Sort monitors alphabetically by name for consistent display order
     statuses.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
